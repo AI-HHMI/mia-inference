@@ -1,0 +1,19 @@
+[project]
+name = "mia-inference"
+version = "0.1.0"
+description = "Client for the cellmap_vitl Triton inference server"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy",
+    "tritonclient[http]",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+# Nothing to package: `pip install .` only installs the dependencies.
+[tool.setuptools]
+packages = []
+py-modules = []

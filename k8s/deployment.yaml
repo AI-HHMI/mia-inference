@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triton-cellmap-vitl
+  labels:
+    app: triton-cellmap-vitl
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: triton-cellmap-vitl
+  template:
+    metadata:
+      labels:
+        app: triton-cellmap-vitl
+    spec:
+      # Fetches config.json + model.safetensors once into /weights if not already present.
+      # If you pre-populate a ReadOnlyMany PVC, you can remove this initContainer entirely.
+      initContainers:
+        - name: fetch-weights
+          image: python:3.12-slim
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              if [ -f /weights/model.safetensors ] && [ -f /weights/config.json ]; then
+                echo "Weights already present in /weights, skipping download."
+                exit 0
+              fi
+              pip install --no-cache-dir huggingface_hub
+              python3 -c '
+              from huggingface_hub import hf_hub_download
+              for fname in ("config.json", "model.safetensors"):
+                  hf_hub_download(
+                      repo_id="ai-hhmi/lmd-vitl-p8-cellmap-lvd",
+                      filename=fname,
+                      local_dir="/weights",
+                  )
+              '
+          volumeMounts:
+            - name: model-weights
+              mountPath: /weights
+
+      containers:
+        - name: triton
+          image: YOUR_REGISTRY/triton-cellmap-vitl:latest
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: grpc
+              containerPort: 8001
+            - name: metrics
+              containerPort: 8002
+          env:
+            - name: MODEL_WEIGHTS_DIR
+              value: /weights
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+              memory: "16Gi"
+            requests:
+              nvidia.com/gpu: "1"
+              memory: "8Gi"
+              cpu: "2"
+          # Built-in Triton health endpoints
+          startupProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v2/health/live
+              port: http
+            periodSeconds: 15
+          volumeMounts:
+            - name: model-weights
+              mountPath: /weights
+              readOnly: true
+            # Critical: Triton Python backend uses /dev/shm for IPC (default 64Mi is too small for 3D volumes).
+            - name: dshm
+              mountPath: /dev/shm
+
+      volumes:
+        # Swap emptyDir for persistentVolumeClaim to persist weights across pod restarts:
+        #   persistentVolumeClaim:
+        #     claimName: cellmap-vitl-weights-pvc
+        - name: model-weights
+          emptyDir: {}
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: triton-cellmap-vitl
+spec:
+  selector:
+    app: triton-cellmap-vitl
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+    - name: grpc
+      port: 8001
+      targetPort: grpc
+    - name: metrics
+      port: 8002
+      targetPort: metrics
