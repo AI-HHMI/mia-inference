@@ -1,0 +1,89 @@
+"""Base class for Triton Python-backend models that map a 3D volume to a dense prediction.
+
+A model in `model_repository/<name>/1/model.py` subclasses `DenseVolumeModel` and only
+defines `output_name` and `postprocess()`. Loading, input validation, device placement,
+bf16 autocast and error handling live here.
+"""
+
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import torch
+import triton_python_backend_utils as pb_utils
+
+from .network import load_network
+
+
+class DenseVolumeModel:
+    #: Name of the single output tensor, as declared in the model's config.pbtxt.
+    output_name: str = ""
+
+    def postprocess(self, logits: torch.Tensor) -> torch.Tensor:
+        """Turn (B, C, X, Y, Z) logits into the output tensor (still on the device)."""
+        raise NotImplementedError
+
+    # --- Triton interface -------------------------------------------------------------
+
+    def initialize(self, args: dict) -> None:
+        self.logger = pb_utils.Logger
+        self.model_name = args["model_name"]
+        model_config = json.loads(args["model_config"])
+        self.parameters = {
+            k: v["string_value"] for k, v in model_config.get("parameters", {}).items()
+        }
+
+        device_id = args.get("model_instance_device_id", "0")
+        use_cuda = args.get("model_instance_kind") == "GPU" and torch.cuda.is_available()
+        self.device = torch.device(f"cuda:{device_id}" if use_cuda else "cpu")
+
+        self.size_multiple = int(self.parameters.get("size_multiple", "8"))
+
+        # Weights live in <MODEL_WEIGHTS_ROOT>/<model name>/ unless config.pbtxt overrides it.
+        weights_root = Path(os.environ.get("MODEL_WEIGHTS_ROOT", "/weights"))
+        weights_dir = Path(self.parameters.get("weights_dir") or weights_root / self.model_name)
+
+        self.net, self.config = load_network(weights_dir, self.device)
+        self.logger.log_info(f"{self.model_name}: loaded {weights_dir} on {self.device}")
+
+    def execute(self, requests):
+        responses = []
+        for request in requests:
+            try:
+                x = self._read_input(request)
+                with torch.inference_mode(), torch.autocast(
+                    device_type=self.device.type,
+                    dtype=torch.bfloat16,
+                    enabled=self.device.type == "cuda",
+                ):
+                    out = self.postprocess(self.net(x))
+                tensor = pb_utils.Tensor(self.output_name, out.cpu().numpy())
+                responses.append(pb_utils.InferenceResponse(output_tensors=[tensor]))
+            except Exception as exc:
+                responses.append(
+                    pb_utils.InferenceResponse(error=pb_utils.TritonError(str(exc)))
+                )
+        return responses
+
+    def finalize(self) -> None:
+        if hasattr(self, "net"):
+            del self.net
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    # --- helpers ----------------------------------------------------------------------
+
+    def _read_input(self, request) -> torch.Tensor:
+        arr = pb_utils.get_input_tensor_by_name(request, "image").as_numpy()
+        if arr.ndim != 5 or arr.shape[1] != 1:
+            raise ValueError(f"Expected input shape (B, 1, X, Y, Z), got {tuple(arr.shape)}")
+        m = self.size_multiple
+        if any(s <= 0 or s % m != 0 for s in arr.shape[2:]):
+            raise ValueError(
+                f"Spatial dims (X, Y, Z) must be positive multiples of {m}, got {arr.shape[2:]}"
+            )
+        # Copy out of Triton's read-only shared-memory view before moving to the GPU.
+        return torch.from_numpy(np.array(arr, dtype=np.float32, copy=True)).to(
+            self.device, non_blocking=True
+        )

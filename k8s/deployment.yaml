@@ -1,50 +1,40 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: triton-cellmap-vitl
+  name: mia-inference
   labels:
-    app: triton-cellmap-vitl
+    app: mia-inference
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: triton-cellmap-vitl
+      app: mia-inference
   template:
     metadata:
       labels:
-        app: triton-cellmap-vitl
+        app: mia-inference
     spec:
-      # Fetches config.json + model.safetensors once into /weights if not already present.
-      # If you pre-populate a ReadOnlyMany PVC, you can remove this initContainer entirely.
+      # Fetches weights for every model in /models into /weights/<model>/ (skips models already
+      # present). If you pre-populate a ReadOnlyMany PVC, you can remove this initContainer.
       initContainers:
         - name: fetch-weights
-          image: python:3.12-slim
+          image: YOUR_REGISTRY/mia-inference:latest
           command:
-            - sh
-            - -c
-            - |
-              set -e
-              if [ -f /weights/model.safetensors ] && [ -f /weights/config.json ]; then
-                echo "Weights already present in /weights, skipping download."
-                exit 0
-              fi
-              pip install --no-cache-dir huggingface_hub
-              python3 -c '
-              from huggingface_hub import hf_hub_download
-              for fname in ("config.json", "model.safetensors"):
-                  hf_hub_download(
-                      repo_id="ai-hhmi/lmd-vitl-p8-cellmap-lvd",
-                      filename=fname,
-                      local_dir="/weights",
-                  )
-              '
+            - python3
+            - /opt/mia-inference/scripts/download_weights.py
+            - --model-repository=/models
+            - --weights-root=/weights
           volumeMounts:
             - name: model-weights
               mountPath: /weights
 
       containers:
         - name: triton
-          image: YOUR_REGISTRY/triton-cellmap-vitl:latest
+          image: YOUR_REGISTRY/mia-inference:latest
+          # To serve only some models, replace args with e.g.:
+          #   ["--model-repository=/models", "--model-control-mode=explicit",
+          #    "--load-model=cellmap_vitl"]
+          args: ["--model-repository=/models"]
           ports:
             - name: http
               containerPort: 8000
@@ -53,15 +43,15 @@ spec:
             - name: metrics
               containerPort: 8002
           env:
-            - name: MODEL_WEIGHTS_DIR
+            - name: MODEL_WEIGHTS_ROOT
               value: /weights
           resources:
             limits:
               nvidia.com/gpu: "1"
-              memory: "16Gi"
+              memory: "24Gi"
             requests:
               nvidia.com/gpu: "1"
-              memory: "8Gi"
+              memory: "12Gi"
               cpu: "2"
           # Built-in Triton health endpoints
           startupProbe:
@@ -91,7 +81,7 @@ spec:
       volumes:
         # Swap emptyDir for persistentVolumeClaim to persist weights across pod restarts:
         #   persistentVolumeClaim:
-        #     claimName: cellmap-vitl-weights-pvc
+        #     claimName: mia-inference-weights-pvc
         - name: model-weights
           emptyDir: {}
         - name: dshm
@@ -102,10 +92,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: triton-cellmap-vitl
+  name: mia-inference
 spec:
   selector:
-    app: triton-cellmap-vitl
+    app: mia-inference
   ports:
     - name: http
       port: 8000

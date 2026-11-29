@@ -1,13 +1,18 @@
 [project]
 name = "mia-inference"
 version = "0.1.0"
-description = "Client for the cellmap_vitl Triton inference server"
+description = "Triton server and clients for the ai-hhmi lmd-vitl-p8 models"
 readme = "README.md"
 requires-python = ">=3.9"
+# Client-side dependencies (examples/). Server code in src/ runs inside the container.
 dependencies = [
     "numpy",
     "tritonclient[http]",
 ]
+
+[project.optional-dependencies]
+# For scripts/download_weights.py
+weights = ["huggingface_hub"]
 
 [build-system]
 requires = ["setuptools>=61"]

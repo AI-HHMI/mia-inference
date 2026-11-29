@@ -1,89 +1,107 @@
-# Minimal Triton Server for `ai-hhmi/lmd-vitl-p8-cellmap-lvd`
+# mia-inference
 
-Minimal NVIDIA Triton Inference Server setup wrapping `ai-hhmi/lmd-vitl-p8-cellmap-lvd` via the Triton Python backend, with weights mounted at runtime.
+NVIDIA Triton Inference Server for the ai-hhmi `lmd-vitl-p8-*` 3D EM models. One image serves
+several models through the Triton Python backend; weights are mounted at runtime.
+
+| Triton model | Hugging Face weights | Input | Output |
+|---|---|---|---|
+| `cellmap_vitl` | [ai-hhmi/lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | `image` FP32 (B, 1, X, Y, Z) in [0, 1], native voxel size (2–4 nm) | `labels` UINT8 (B, X, Y, Z): CellMap class IDs 0–74 |
+| `affinity_vitl` | [ai-hhmi/lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | `image` FP32 (B, 1, X, Y, Z) in [0, 1], 8 nm isotropic | `affinities` FP16 (B, 6, X, Y, Z): sigmoid affinities for offsets (1,0,0) (0,1,0) (0,0,1) (10,0,0) (0,10,0) (0,0,10) |
+
+X, Y and Z must be multiples of 8. Axes are ordered (x, y, z); arrays stored (z, y, x), as
+OME-Zarr and N5 volumes usually are, need `array.transpose(2, 1, 0)`.
 
 ## Layout
 
 ```text
 .
-├── Containerfile                                  # Triton + PyTorch + mia-train/src (no weights baked in)
-├── k8s/
-│   └── deployment.yaml                            # Minimal K8s Deployment (initContainer, /dev/shm, probes) + Service
-└── model_repository/
-    └── cellmap_vitl/
-        ├── config.pbtxt                           # image: FP32 (B,1,X,Y,Z) -> labels: UINT8 (B,X,Y,Z)
-        └── 1/
-            └── model.py                           # SemanticNet wrapper (bf16 autocast + argmax)
+├── Containerfile                  # Triton + PyTorch + mia-train/src + src/ (no weights baked in)
+├── src/mia_triton/                # Shared server-side code (on PYTHONPATH in the image)
+│   ├── network.py                 #   ViT encoder + UNETR head, load config.json/model.safetensors
+│   └── base.py                    #   DenseVolumeModel: loading, validation, bf16 autocast, errors
+├── model_repository/              # Triton model repository (copied to /models)
+│   ├── cellmap_vitl/
+│   │   ├── config.pbtxt           #   I/O spec + hf_repo_id
+│   │   └── 1/model.py             #   postprocess: argmax -> uint8 labels
+│   └── affinity_vitl/
+│       ├── config.pbtxt
+│       └── 1/model.py             #   postprocess: sigmoid -> fp16 affinities
+├── scripts/download_weights.py    # Fetch weights for all (or some) models into weights/<model>/
+├── examples/                      # Client examples, one per model
+├── weights/<model>/               # config.json + model.safetensors (git-ignored)
+└── k8s/deployment.yaml            # Deployment (weights initContainer, /dev/shm, probes) + Service
 ```
 
-## 1. Build the Image
+## 1. Build the image
 
 ```bash
-docker build -f Containerfile -t triton-cellmap-vitl:latest .
-# or with podman:
-podman build -f Containerfile -t triton-cellmap-vitl:latest .
+docker build -f Containerfile -t mia-inference:latest .
+# or: podman build -f Containerfile -t mia-inference:latest .
 ```
 
-To target CUDA 13 / Driver 575+ nodes, override the base image tag:
+To target CUDA 13 / Driver 575+ nodes, add
+`--build-arg TRITON_IMAGE=nvcr.io/nvidia/tritonserver:25.10-pyt-python-py3`.
+
+## 2. Download weights
 
 ```bash
-docker build -f Containerfile \
-  --build-arg TRITON_IMAGE=nvcr.io/nvidia/tritonserver:25.10-pyt-python-py3 \
-  -t triton-cellmap-vitl:latest .
+pip install ".[weights]"
+python scripts/download_weights.py                  # all models (~1.2 GB each)
+python scripts/download_weights.py affinity_vitl    # or only some
 ```
 
-## 2. Test Locally
+Each model's weights end up in `weights/<model name>/`. Models already present are skipped.
 
-Download weights once into a local directory:
-
-```bash
-python3 -c '
-from huggingface_hub import hf_hub_download
-for f in ("config.json", "model.safetensors"):
-    hf_hub_download("ai-hhmi/lmd-vitl-p8-cellmap-lvd", filename=f, local_dir="./weights")
-'
-```
-
-Run Triton (note `--shm-size=2g` for 3D tensor IPC):
+## 3. Run locally
 
 ```bash
 docker run --rm --gpus all --shm-size=2g \
   -p 8000:8000 -p 8001:8001 -p 8002:8002 \
   -v "$(pwd)/weights:/weights:ro" \
-  triton-cellmap-vitl:latest
+  mia-inference:latest
 ```
 
-Check readiness:
+All models in `model_repository/` are loaded. To serve only some:
+
+```bash
+docker run ... mia-inference:latest \
+  --model-repository=/models --model-control-mode=explicit --load-model=cellmap_vitl
+```
+
+Check readiness and send test requests:
 
 ```bash
 curl -i http://localhost:8000/v2/health/ready
+pip install .
+python examples/cellmap.py
+python examples/affinity.py
 ```
 
-Send a test inference request (`pip install tritonclient[http] numpy`):
+The examples send random noise, so the outputs only show that the pipeline works.
 
-```python
-import numpy as np
-import tritonclient.http as httpclient
+## 4. Deploy to Kubernetes
 
-client = httpclient.InferenceServerClient("localhost:8000")
+1. Push the image to your registry and update both `image:` fields in `k8s/deployment.yaml`.
+2. (Optional) Replace the `emptyDir` on `model-weights` with a `PersistentVolumeClaim` so weights
+   aren't re-downloaded on every pod restart.
+3. `kubectl apply -f k8s/deployment.yaml`
 
-# (B, 1, X, Y, Z), float32 in [0, 1], spatial dims multiples of 8
-x = np.random.rand(1, 1, 128, 128, 128).astype(np.float32)
+The initContainer runs `scripts/download_weights.py` from the same image, so it fetches weights for
+every model in the image.
 
-inp = httpclient.InferInput("image", x.shape, "FP32")
-inp.set_data_from_numpy(x)
+## Adding a model
 
-resp = client.infer("cellmap_vitl", inputs=[inp])
-labels = resp.as_numpy("labels")  # (1, 128, 128, 128), uint8 CellMap class IDs
-print(labels.shape, labels.dtype, np.unique(labels))
-```
+For another `lmd-vitl-p8-*`-style model (DINOv3 ViT encoder + UNETR head):
 
-## 3. Deploy to Kubernetes
+1. Create `model_repository/<name>/config.pbtxt`: copy an existing one, set `name`, the output
+   tensor and the `hf_repo_id` parameter.
+2. Create `model_repository/<name>/1/model.py`: subclass `DenseVolumeModel`, set `output_name`
+   and implement `postprocess(logits)`.
+3. `python scripts/download_weights.py <name>` and rebuild the image.
 
-1. Push the image to your container registry and update `image:` in `k8s/deployment.yaml`.
-2. (Optional) Replace the `emptyDir` on `model-weights` with a `PersistentVolumeClaim` to avoid re-downloading the 1.22 GB weights on pod restarts.
-3. Apply:
+All models share one mia-train checkout (`MIA_TRAIN_COMMIT` in the Containerfile). Check that a new
+model's `load_with_mia_train_commit` (in its `config.json`) is compatible. For a different
+architecture, add a loader next to `src/mia_triton/network.py`.
 
-```bash
-kubectl apply -f k8s/deployment.yaml
-```
+Each model gets its own Python backend process and GPU memory. Concurrent 256³ requests to several
+models on one GPU add up, so size the GPU accordingly.

@@ -18,7 +18,7 @@ output [
   {
     name: "labels"
     data_type: TYPE_UINT8
-    # (B, X, Y, Z) CellMap class IDs (0..74) via argmax
+    # (B, X, Y, Z) CellMap class IDs (0..74) via argmax; names in weights' config.json "classes"
     dims: [ -1, -1, -1, -1 ]
   }
 ]
@@ -29,3 +29,8 @@ instance_group [
     kind: KIND_GPU
   }
 ]
+
+# hf_repo_id: where scripts/download_weights.py fetches config.json + model.safetensors.
+# Weights are read from $MODEL_WEIGHTS_ROOT/cellmap_vitl/ (set "weights_dir" to override).
+parameters: { key: "hf_repo_id", value: { string_value: "ai-hhmi/lmd-vitl-p8-cellmap-lvd" } }
+parameters: { key: "size_multiple", value: { string_value: "8" } }
