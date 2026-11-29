@@ -2,13 +2,39 @@
 
 NVIDIA Triton Inference Server for the MIA AI@HHMI foundation models.
 
-| Triton model | Hugging Face weights | Input | Output |
+| Triton model | HF weights | Input | Output |
 |---|---|---|---|
 | `cellmap_vitl` | [ai-hhmi/lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | `image` FP32 (B, 1, X, Y, Z) in [0, 1], native voxel size (2–4 nm) | `labels` UINT8 (B, X, Y, Z): CellMap class IDs 0–74 |
 | `affinity_vitl` | [ai-hhmi/lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | `image` FP32 (B, 1, X, Y, Z) in [0, 1], 8 nm isotropic | `affinities` FP16 (B, 6, X, Y, Z): sigmoid affinities for offsets (1,0,0) (0,1,0) (0,0,1) (10,0,0) (0,10,0) (0,0,10) |
 
 X, Y and Z must be multiples of 8. Axes are ordered (x, y, z); arrays stored (z, y, x), as
 OME-Zarr and N5 volumes usually are, need `array.transpose(2, 1, 0)`.
+
+## Endpoints
+
+The server speaks the standard Triton / KServe v2 protocol on three ports:
+
+| Port | Protocol | Use |
+|---|---|---|
+| 8000 | HTTP/REST | health, metadata, inference (`tritonclient.http`, `curl`, browser) |
+| 8001 | gRPC | same API over gRPC (`tritonclient.grpc`); faster for large volumes |
+| 8002 | HTTP | Prometheus metrics at `/metrics` |
+
+Main HTTP routes (`<model>` is `cellmap_vitl` or `affinity_vitl`):
+
+| Method | Route | Returns |
+|---|---|---|
+| GET | `/v2/health/live` | 200 if the server process is up |
+| GET | `/v2/health/ready` | 200 once all models are loaded (used by the K8s probes) |
+| GET | `/v2/models/<model>/ready` | 200 if that model is loaded |
+| GET | `/v2/models/<model>` | input/output names, shapes and datatypes |
+| GET | `/v2/models/<model>/config` | the model's full config (from `config.pbtxt`) |
+| POST | `/v2/models/<model>/infer` | run inference (JSON or binary tensor body; see `examples/`) |
+| POST | `/v2/repository/index` | all models in the repository and their state |
+
+```bash
+curl -s localhost:8000/v2/models/affinity_vitl | python -m json.tool
+```
 
 ## Layout
 
