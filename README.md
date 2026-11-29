@@ -1,7 +1,6 @@
 # mia-inference
 
-NVIDIA Triton Inference Server for the MIA AI@HHMI foundation models. One image serves
-several models through the Triton Python backend; weights are mounted at runtime.
+NVIDIA Triton Inference Server for the MIA AI@HHMI foundation models.
 
 | Triton model | Hugging Face weights | Input | Output |
 |---|---|---|---|
