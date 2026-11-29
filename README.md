@@ -1,6 +1,6 @@
 # mia-inference
 
-NVIDIA Triton Inference Server for the ai-hhmi `lmd-vitl-p8-*` 3D EM models. One image serves
+NVIDIA Triton Inference Server for the MIA AI@HHMI foundation models. One image serves
 several models through the Triton Python backend; weights are mounted at runtime.
 
 | Triton model | Hugging Face weights | Input | Output |
