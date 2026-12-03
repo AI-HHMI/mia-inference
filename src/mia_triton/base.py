@@ -50,6 +50,7 @@ class DenseVolumeModel:
     def execute(self, requests):
         responses = []
         for request in requests:
+            x = out = None
             try:
                 x = self._read_input(request)
                 with torch.inference_mode(), torch.autocast(
@@ -64,6 +65,14 @@ class DenseVolumeModel:
                 responses.append(
                     pb_utils.InferenceResponse(error=pb_utils.TritonError(str(exc)))
                 )
+            finally:
+                # Drop this request's tensors and hand the cached blocks back to the driver,
+                # so the next large (e.g. 256³) request starts from a clean pool instead of
+                # failing on fragmentation.
+                del x, out
+                if self.device.type == "cuda":
+                    with torch.cuda.device(self.device):
+                        torch.cuda.empty_cache()
         return responses
 
     def finalize(self) -> None:
