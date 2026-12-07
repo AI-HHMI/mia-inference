@@ -18,6 +18,6 @@ x = np.random.rand(1, 1, 128, 128, 128).astype(np.float32)
 inp = httpclient.InferInput("image", x.shape, "FP32")
 inp.set_data_from_numpy(x)
 
-resp = client.infer("cellmap_vitl", inputs=[inp])
+resp = client.infer("cellmap_vitl", inputs=[inp], outputs=[httpclient.InferRequestedOutput("labels")])
 labels = resp.as_numpy("labels")  # (1, 128, 128, 128), uint8 CellMap class IDs
 print(labels.shape, labels.dtype, np.unique(labels))

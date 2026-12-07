@@ -1,2 +1,6 @@
 /weights/
 *.pyc
+frontend/node_modules/
+frontend/dist/
+mia-dev-output/
+mia-dev-output/

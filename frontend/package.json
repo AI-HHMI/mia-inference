@@ -1,0 +1,15 @@
+{
+  "name": "mia-segment",
+  "private": true,
+  "type": "module",
+  "description": "Browser frontend: segment a Fileglancer OME-Zarr crop with the MIA Triton models",
+  "scripts": {
+    "build": "rm -rf dist && cp -r public dist && esbuild src/main.js --bundle --format=esm --minify --sourcemap --outfile=dist/app.js"
+  },
+  "dependencies": {
+    "zarrita": "^0.7.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
