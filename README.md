@@ -54,7 +54,7 @@ curl -s localhost:8000/v2/models/affinity_vitl | python -m json.tool
 ├── scripts/download_weights.py    # Fetch weights for all (or some) models into weights/<model>/
 ├── examples/                      # Client examples, one per model
 ├── weights/<model>/               # config.json + model.safetensors (git-ignored)
-├── frontend/                      # "Segment with MIA" page for Fileglancer (see section 5)
+├── frontend/                      # "MIA AI@HHMI Model Hub" page for Fileglancer (see section 5)
 │   ├── src/                       #   OME-Zarr I/O, tiling + Triton client, Neuroglancer bridge
 │   ├── nginx.conf.template        #   serves page + Neuroglancer, proxies /v2/models/* to Triton
 │   └── Containerfile              #   page + pinned Neuroglancer build + nginx
@@ -122,16 +122,18 @@ every model in the image.
 
 ## 5. Segment from Fileglancer
 
-`frontend/` adds a **Segment with MIA** button next to Fileglancer's viewer buttons for OME-Zarr
+`frontend/` adds a **MIA AI@HHMI Model Hub** button next to Fileglancer's viewer buttons for OME-Zarr
 images. It opens a page with the dataset in Neuroglancer and a side panel: pick a model, place the
 yellow crop box (or draw one), name the layer, press **Segment**. The crop is cut into overlapping
-256³ tiles, segmented on Triton, stitched, and saved through Fileglancer as an OME-Zarr label image
-in the opened folder, `<dataset>/labels/<layer name>/`, which then appears as a Neuroglancer layer.
+256³ tiles, run on Triton, stitched, and saved through Fileglancer as a new OME-Zarr layer in the
+opened folder, which then appears in Neuroglancer (and again whenever the dataset is reopened).
 
 | Model | Resolution used | Max crop | Saved as |
 |---|---|---|---|
-| `cellmap_vitl` | finest level ≥ 2 nm | 512³ | uint8 class IDs + class names for Neuroglancer |
-| `affinity_vitl` | level closest to 8 nm | 256³ | uint32 objects: connected components of the 3 short-range affinities > 0.5 |
+| `cellmap_vitl` | finest level ≥ 2 nm | 512³ | label image `labels/<name>`: uint8 class IDs, with class names in Neuroglancer |
+| `affinity_vitl` | level closest to 8 nm | 256³ | image `predictions/<name>`: 6 uint8 channels (affinity × 255) for offsets x, y, z at 1 and 10 voxels; x, y, z at 1 shown as RGB |
+
+Models, their names, info-card text and Hugging Face links are defined in `frontend/src/models.js`.
 
 Everything runs in the browser; the container is static files plus nginx. The page reads the image
 through its data link, sends tiles to Triton through nginx (same origin, so no CORS), and writes
@@ -158,7 +160,7 @@ same-site session cookie.
 # viewers.config.yaml (FGC_VIEWERS_CONFIG): add to the existing list
 viewers:
   - manifest_url: "https://mia.int.janelia.org/fileglancer-viewer.yaml"
-    label: "Segment with MIA"
+    label: "MIA AI@HHMI Model Hub"
 
 # config.yaml: allow the page to save through the API
 api_allowed_origins:
@@ -196,6 +198,9 @@ For another `lmd-vitl-p8-*`-style model (DINOv3 ViT encoder + UNETR head):
 2. Create `model_repository/<name>/1/model.py`: subclass `DenseVolumeModel`, set `output_name`
    and implement `postprocess(logits)`.
 3. `python scripts/download_weights.py <name>` and rebuild the image.
+4. To offer it in the Fileglancer page, add an entry to `frontend/src/models.js`: its name, layer
+   prefix, the description and details for its info card, its Hugging Face repo, and how it runs
+   (output tensor, kind, resolution, largest crop). The fields are documented at the top of the file.
 
 All models share one mia-train checkout (`MIA_TRAIN_COMMIT` in the Containerfile). Check that a new
 model's `load_with_mia_train_commit` (in its `config.json`) is compatible. For a different

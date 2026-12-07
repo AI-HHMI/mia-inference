@@ -1,4 +1,4 @@
-# MIA frontend: the "Segment with MIA" page + Neuroglancer + an nginx proxy to the Triton Service
+# MIA frontend: the "MIA AI@HHMI Model Hub" page + Neuroglancer + an nginx proxy to the Triton Service
 # (k8s/deployment.yaml). No GPU and no state; scale replicas freely.
 #
 # Replace YOUR_REGISTRY, and mia.example.org (3x) with the chosen hostname.

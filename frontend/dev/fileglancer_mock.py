@@ -3,7 +3,7 @@
     python3 fileglancer_mock.py <OME-Zarr folder | https URL of one>
 
 Serves the image as the data link http://localhost:9000/files/KEY/<name>. Results are written like
-Fileglancer would: into <folder>/labels/, or into ./mia-dev-output/<name>/labels/ for a URL or a
+Fileglancer would: into <folder>/labels|predictions/, or into ./mia-dev-output/<name>/ for a URL or a
 folder you can't write to (served on top of the image). Listens on 127.0.0.1 only; no login.
 MOCK_LOG=1 logs every request.
 """
@@ -187,5 +187,5 @@ if __name__ == "__main__":
     if OVERLAY:
         os.makedirs(os.path.join(SHARE, NAME), exist_ok=True)
     print(f"mock fileglancer: serving {SOURCE} as http://localhost:{PORT}/files/KEY/{NAME}", flush=True)
-    print(f"mock fileglancer: results go to {os.path.join(SHARE, NAME, 'labels')}", flush=True)
+    print(f"mock fileglancer: results go to {os.path.join(SHARE, NAME)}/labels|predictions/", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

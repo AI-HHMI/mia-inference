@@ -114,6 +114,26 @@ export function labelLayer(img, name, { withNames = false, visible = true } = {}
   return { type: "segmentation", name, source, visible };
 }
 
+// Channels 0–2 (affinities to the +1 neighbour along x, y, z) as red, green, blue.
+const AFFINITY_SHADER = `void main() {
+  emitRGB(vec3(toNormalized(getDataValue(0)), toNormalized(getDataValue(1)), toNormalized(getDataValue(2))));
+}`;
+
+/**
+ * Image layer for predictions/<name> (channel axis first). The channel axis is renamed to "c^",
+ * Neuroglancer's channel dimension, so the shader can read several channels per voxel; that
+ * transform must list every axis, hence `scale` (the layer's spatial voxel size, axis units).
+ */
+export function affinityLayer(img, name, scale, { visible = true } = {}) {
+  const outputDimensions = { "c^": [1, ""] };
+  img.spatial.forEach((ax, k) => {
+    const { name: axis, unit } = img.axes[ax];
+    outputDimensions[axis] = UNIT_M[unit] ? [scale[k] * UNIT_M[unit], "m"] : [scale[k], ""];
+  });
+  const url = `zarr${img.zarrVersion}://${img.url}/predictions/${encodeURIComponent(name)}/`;
+  return { type: "image", name, source: { url, transform: { outputDimensions } }, shader: AFFINITY_SHADER, opacity: 1, visible };
+}
+
 /** The crop box from the state, in voxels of `level` (spatial array order); null if none. */
 export function readCrop(state, img, level) {
   const box = cropAnnotations(state).at(-1);

@@ -4,17 +4,19 @@ import { infer } from "./triton.js";
 const TILE = 256;   // model input edge (voxels)
 const MARGIN = 32;  // context on each side, discarded after inference
 const CORE = TILE - 2 * MARGIN;
-const MIN_OBJECT = 100; // affinity objects smaller than this (voxels) become background
 
 /**
  * crop: { start, stop } in voxels of `level`, spatial axes in array order.
- * Returns { data, summary, segmentNames?, properties? }.
+ * Returns { data, channels?, summary, segmentNames?, properties? }:
+ *   semantic:   data = class ID per voxel (uint8, crop shape)
+ *   affinities: data = model.channels.length channels of affinity × 255 (uint8, channel first)
  */
-export async function segment({ img, level, modelId, model, crop, tritonUrl, onProgress, signal }) {
+export async function segment({ img, level, model, crop, tritonUrl, onProgress, signal }) {
   const cropShape = crop.stop.map((s, k) => s - crop.start[k]);
   const perm = modelAxes(img);
   const tiles = makeTiles(crop, level.shape3);
-  const out = new Uint8Array(cropShape[0] * cropShape[1] * cropShape[2]);
+  const nChannels = model.kind === "affinities" ? model.channels.length : 1;
+  const out = new Uint8Array(nChannels * cropShape[0] * cropShape[1] * cropShape[2]);
 
   let pending = img.read(level, tiles[0].w0, tiles[0].w1);
   for (let i = 0; i < tiles.length; i++) {
@@ -28,8 +30,8 @@ export async function segment({ img, level, modelId, model, crop, tritonUrl, onP
       pending.catch(() => {});
     }
     const { input, shape, strides } = toModelInput(chunk, t, perm);
-    const res = await infer(tritonUrl, modelId, model.output, input, [1, 1, ...shape], { signal });
-    stitch(model.kind, res.buffer, shape, strides, perm, t, crop, cropShape, out);
+    const res = await infer(tritonUrl, model.id, model.output, input, [1, 1, ...shape], { signal });
+    stitch(model.kind, res.buffer, shape, strides, t, crop, cropShape, out);
   }
   onProgress?.(1, "Segmented all tiles");
 
@@ -45,10 +47,7 @@ export async function segment({ img, level, modelId, model, crop, tritonUrl, onP
       summary: `Found ${found.length} class${found.length === 1 ? "" : "es"}: ${found.slice(0, 5).map((id) => model.classes[id][0]).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}`,
     };
   }
-  onProgress?.(1, "Grouping voxels into objects");
-  await new Promise((r) => setTimeout(r)); // let the progress text paint
-  const { labels, count } = components(out, cropShape, MIN_OBJECT);
-  return { data: labels, summary: `Found ${count} object${count === 1 ? "" : "s"}` };
+  return { data: out, channels: nChannels, summary: `${nChannels} affinity channels; x, y, z shown as red, green, blue` };
 }
 
 /** perm[m] = array spatial axis of model axis m (the model expects x, y, z). */
@@ -104,65 +103,35 @@ function toModelInput(chunk, tile, perm) {
   return { input, shape, strides };
 }
 
-/** Copy a tile's core into the crop: class IDs, or (affinities) one bit per positive +1 neighbour edge. */
-function stitch(kind, buffer, shape, strides, perm, t, crop, cropShape, out) {
+/** Copy a tile's core into the crop: class IDs, or every affinity channel as uint8 (× 255). */
+function stitch(kind, buffer, shape, strides, t, crop, cropShape, out) {
   const n = shape[0] * shape[1] * shape[2];
+  const cropN = cropShape[0] * cropShape[1] * cropShape[2];
   const labels = kind === "semantic" ? new Uint8Array(buffer) : null;
-  const aff = kind === "semantic" ? null : new Uint16Array(buffer); // fp16 bits, (6, X, Y, Z)
+  const aff = kind === "semantic" ? null : new Uint16Array(buffer); // fp16 bits, (C, X, Y, Z)
+  const nChannels = labels ? 1 : aff.length / n;
   const [d0, d1, d2] = strides;
   for (let a = t.c0[0]; a < t.c1[0]; a++) {
     for (let b = t.c0[1]; b < t.c1[1]; b++) {
-      let src = (a - t.w0[0]) * d0 + (b - t.w0[1]) * d1 + (t.c0[2] - t.w0[2]) * d2;
-      let dst = ((a - crop.start[0]) * cropShape[1] + (b - crop.start[1])) * cropShape[2] + (t.c0[2] - crop.start[2]);
-      for (let c = t.c0[2]; c < t.c1[2]; c++, src += d2, dst++) {
-        if (labels) {
-          out[dst] = labels[src];
-        } else {
-          // Channels 0..2 are offsets +1 along model axes x, y, z. For non-negative fp16,
-          // bits compare like values: > 0x3800 means affinity > 0.5.
-          let e = 0;
-          for (let m = 0; m < 3; m++) if (aff[m * n + src] > 0x3800) e |= 1 << perm[m];
-          out[dst] = e;
-        }
+      const src0 = (a - t.w0[0]) * d0 + (b - t.w0[1]) * d1 + (t.c0[2] - t.w0[2]) * d2;
+      const dst0 = ((a - crop.start[0]) * cropShape[1] + (b - crop.start[1])) * cropShape[2] + (t.c0[2] - crop.start[2]);
+      const len = t.c1[2] - t.c0[2];
+      for (let ch = 0; ch < nChannels; ch++) {
+        let src = src0 + ch * n, dst = dst0 + ch * cropN;
+        if (labels) for (let c = 0; c < len; c++, src += d2, dst++) out[dst] = labels[src];
+        else for (let c = 0; c < len; c++, src += d2, dst++) out[dst] = HALF_TO_BYTE[aff[src]];
       }
     }
   }
 }
 
-/** Connected components over positive edges (union-find); small components become 0. */
-function components(edges, shape, minSize) {
-  const [n0, n1, n2] = shape, s0 = n1 * n2, N = n0 * s0;
-  const parent = new Int32Array(N);
-  for (let i = 0; i < N; i++) parent[i] = i;
-  const find = (i) => {
-    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
-    return i;
-  };
-  const union = (x, y) => {
-    x = find(x); y = find(y);
-    if (x < y) parent[y] = x; else if (y < x) parent[x] = y; // root = smallest index
-  };
-  for (let a = 0, i = 0; a < n0; a++) {
-    for (let b = 0; b < n1; b++) {
-      for (let c = 0; c < n2; c++, i++) {
-        const e = edges[i];
-        if (!e) continue;
-        if (e & 1 && a + 1 < n0) union(i, i + s0);
-        if (e & 2 && b + 1 < n1) union(i, i + n2);
-        if (e & 4 && c + 1 < n2) union(i, i + 1);
-      }
-    }
+/** fp16 bit pattern -> round(value × 255), clamped to [0, 255] (affinities are sigmoid outputs). */
+const HALF_TO_BYTE = (() => {
+  const lut = new Uint8Array(65536);
+  for (let h = 0; h < 65536; h++) {
+    const exp = (h >> 10) & 31, frac = h & 1023, sign = h >> 15 ? -1 : 1;
+    const v = exp === 0 ? sign * frac * 2 ** -24 : exp === 31 ? (frac ? 0 : sign * Infinity) : sign * (1 + frac / 1024) * 2 ** (exp - 15);
+    lut[h] = Math.max(0, Math.min(255, Math.round(v * 255)));
   }
-  const size = new Uint32Array(N);
-  for (let i = 0; i < N; i++) size[find(i)]++;
-  // Roots have the smallest index of their component, so a forward scan meets each root
-  // first: replace its size by the new label, which later members then read.
-  const labels = new Uint32Array(N);
-  let count = 0;
-  for (let i = 0; i < N; i++) {
-    const r = parent[i] === i ? i : find(i);
-    if (r === i) size[i] = size[i] >= minSize ? ++count : 0;
-    labels[i] = size[r];
-  }
-  return { labels, count };
-}
+  return lut;
+})();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Segment with MIA</title>
+  <title>MIA Model Hub</title>
   <link rel="icon" href="logo.svg">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -11,7 +11,7 @@
   <main>
     <iframe id="ng" title="Neuroglancer"></iframe>
     <aside>
-      <h1><img src="logo.svg" alt=""> Segment with MIA</h1>
+      <h1><img src="logo.svg" alt=""> MIA Model Hub</h1>
       <p id="dataset" class="muted">Loading…</p>
 
       <form id="open" hidden>
@@ -22,9 +22,15 @@
       </form>
 
       <form id="panel" hidden>
-        <label>Model
+        <div class="field">
+          <div class="label-row">
+            <label for="model">Model</label>
+            <button type="button" id="info" class="info" aria-expanded="false" aria-controls="modelinfo"
+                    title="About this model" aria-label="About this model">i</button>
+          </div>
           <select id="model"></select>
-        </label>
+          <div id="modelinfo" class="card" hidden></div>
+        </div>
 
         <fieldset>
           <legend>Crop</legend>

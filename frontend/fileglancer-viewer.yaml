@@ -1,8 +1,8 @@
 # Capability manifest (https://github.com/BioImageTools/capability-manifest) that adds a
-# "Segment with MIA" button next to Fileglancer's viewer buttons for OME-Zarr images.
+# "MIA AI@HHMI Model Hub" button next to Fileglancer's viewer buttons for OME-Zarr images.
 # Served by the container at ${MIA_PUBLIC_URL}/fileglancer-viewer.yaml (filled in at start).
 viewer:
-  name: "MIA Segment"
+  name: "MIA AI@HHMI Model Hub"
   version: "0.1.0"
   logo: "${MIA_PUBLIC_URL}/logo.svg"
   template_url: "${MIA_PUBLIC_URL}/?url={DATA_URL}"

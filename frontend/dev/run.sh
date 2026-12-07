@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Try the "Segment with MIA" page locally, with a stand-in for Fileglancer.
+# Try the "MIA AI@HHMI Model Hub" page locally, with a stand-in for Fileglancer.
 #
 #   frontend/dev/run.sh <OME-Zarr folder | https URL of one> [TRITON_URL]
 #

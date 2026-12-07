@@ -71,59 +71,78 @@ export async function openImage(url) {
   };
 }
 
-/** Names of label images already in the image's labels/ group (read fresh through the writer). */
-export async function listLabels(img, writer) {
-  const meta = await writer.getJSON(img.zarrVersion === 3 ? "labels/zarr.json" : "labels/.zattrs");
-  return (img.zarrVersion === 3 ? meta?.attributes?.ome?.labels : meta?.labels) ?? [];
+/**
+ * Names of the layers already in the image's `group` folder ("labels" or "predictions"), read
+ * fresh through the writer. labels/ follows the OME-Zarr spec; predictions/ uses the same layout.
+ */
+export async function listLayers(img, writer, group) {
+  const meta = await writer.getJSON(img.zarrVersion === 3 ? `${group}/zarr.json` : `${group}/.zattrs`);
+  const attrs = img.zarrVersion === 3 ? (group === "labels" ? meta?.attributes?.ome : meta?.attributes) : meta;
+  return attrs?.[group] ?? [];
 }
 
 /**
- * Write `data` (crop-shaped, spatial array order, C order) as the label image labels/<name>
- * with the full spatial shape and voxel size of `level`; voxels outside the crop are 0.
+ * Write `data` as the layer <group>/<name> at the voxel size of `level`. `data` is C order in
+ * spatial array order, channel first if `channels` > 1.
+ *   group "labels":      an OME-Zarr label image (integer classes) with the image's full extent;
+ *                        outside the crop it is 0, which viewers show as transparent background
+ *   group "predictions": an OME-Zarr image with a leading channel axis named by `channelNames`,
+ *                        only as large as the crop and placed by its translation, so nothing is
+ *                        drawn outside it (0 would be black, not transparent)
  */
-export async function writeLabels(img, level, writer, { name, data, cropStart, cropShape, properties, segmentNames, onProgress }) {
+export async function writeLayer(img, level, writer, {
+  group, name, data, channels = 1, channelNames, cropStart, cropShape, properties, segmentNames, onProgress,
+}) {
   const v3 = img.zarrVersion === 3;
-  const shape = level.shape3;
-  const chunks = shape.map((s) => Math.min(128, s));
+  const withC = channels > 1;
+  const fullExtent = group === "labels";
+  const origin = fullExtent ? [0, 0, 0] : cropStart;            // array's first voxel, in level voxels
+  const extent = fullExtent ? level.shape3 : cropShape;
+  const start = cropStart.map((s, k) => s - origin[k]);         // crop start inside the array
+  const spatialChunks = extent.map((s) => Math.min(128, s));
+  const shape = withC ? [channels, ...extent] : extent;
+  const chunks = withC ? [channels, ...spatialChunks] : spatialChunks;
   const dtype = data instanceof Uint32Array ? "uint32" : "uint8";
-  const dir = `labels/${name}`;
+  const dir = `${group}/${name}`;
 
-  for (const d of ["labels", dir, `${dir}/0`]) await writer.mkdir(d);
+  for (const d of [group, dir, `${dir}/0`]) await writer.mkdir(d);
 
   // Chunks: only those touching the crop; all-zero chunks are skipped (fill_value 0).
-  const lo = cropStart.map((s, k) => Math.floor(s / chunks[k]));
-  const hi = cropStart.map((s, k) => Math.ceil((s + cropShape[k]) / chunks[k]));
+  const lo = start.map((s, k) => Math.floor(s / spatialChunks[k]));
+  const hi = start.map((s, k) => Math.ceil((s + cropShape[k]) / spatialChunks[k]));
   const jobs = [];
   for (let a = lo[0]; a < hi[0]; a++)
     for (let b = lo[1]; b < hi[1]; b++)
       for (let c = lo[2]; c < hi[2]; c++) jobs.push([a, b, c]);
   let done = 0;
   await pool(jobs, 6, async (idx) => {
-    const buf = fillChunk(data, cropStart, cropShape, idx, chunks);
-    if (buf) await writer.put(`${dir}/0/${idx.join(".")}`, await gzip(new Uint8Array(buf.buffer)));
+    const buf = fillChunk(data, channels, start, cropShape, idx, spatialChunks);
+    const key = (withC ? [0, ...idx] : idx).join(".");
+    if (buf) await writer.put(`${dir}/0/${key}`, await gzip(new Uint8Array(buf.buffer)));
     onProgress?.(++done / jobs.length);
   });
 
-  // Metadata last, so a half-written result never shows up as a label image.
+  // Metadata last, so a half-written result never shows up as a layer.
   const ax = img.spatial;
-  const spatialAxes = ax.map((i) => img.axes[i]);
+  const axes = [...(withC ? [{ name: "c", type: "channel" }] : []), ...ax.map((i) => img.axes[i])];
   const multiscale = {
     ...(v3 ? {} : { version: img.omeVersion }),
     name,
-    axes: spatialAxes,
+    axes,
     datasets: [{
       path: "0",
       coordinateTransformations: [
-        { type: "scale", scale: ax.map((i) => level.scale[i]) },
-        { type: "translation", translation: ax.map((i) => level.translation[i]) },
+        { type: "scale", scale: [...(withC ? [1] : []), ...ax.map((i) => level.scale[i])] },
+        { type: "translation", translation: [...(withC ? [0] : []), ...ax.map((i, k) => level.translation[i] + origin[k] * level.scale[i])] },
       ],
     }],
   };
-  const imageLabel = {
-    ...(v3 ? {} : { version: img.omeVersion }),
-    source: { image: "../../" },
-    ...(properties ? { properties } : {}),
-  };
+  const extra = group === "labels"
+    ? { "image-label": { ...(v3 ? {} : { version: img.omeVersion }), source: { image: "../../" }, ...(properties ? { properties } : {}) } }
+    : { omero: { channels: (channelNames ?? []).map((label, i) => ({
+        label, active: i < 3, color: ["FF0000", "00FF00", "0000FF"][i % 3],
+        window: { start: 0, end: 255, min: 0, max: 255 },
+      })) } };
   if (v3) {
     await writer.put(`${dir}/0/zarr.json`, json({
       zarr_format: 3, node_type: "array", shape, data_type: dtype,
@@ -131,11 +150,11 @@ export async function writeLabels(img, level, writer, { name, data, cropStart, c
       chunk_key_encoding: { name: "v2", configuration: { separator: "." } },
       fill_value: 0,
       codecs: [{ name: "bytes", configuration: { endian: "little" } }, { name: "gzip", configuration: { level: 5 } }],
-      dimension_names: spatialAxes.map((a) => a.name),
+      dimension_names: axes.map((a) => a.name),
     }));
     await writer.put(`${dir}/zarr.json`, json({
       zarr_format: 3, node_type: "group",
-      attributes: { ome: { version: img.omeVersion, multiscales: [multiscale], "image-label": imageLabel } },
+      attributes: { ome: { version: img.omeVersion, multiscales: [multiscale], ...extra } },
     }));
   } else {
     await writer.put(`${dir}/0/.zarray`, json({
@@ -144,7 +163,7 @@ export async function writeLabels(img, level, writer, { name, data, cropStart, c
       dimension_separator: ".",
     }));
     await writer.put(`${dir}/.zgroup`, json({ zarr_format: 2 }));
-    await writer.put(`${dir}/.zattrs`, json({ multiscales: [multiscale], "image-label": imageLabel }));
+    await writer.put(`${dir}/.zattrs`, json({ multiscales: [multiscale], ...extra }));
   }
 
   // Segment names for Neuroglancer (precomputed segment-properties format).
@@ -157,15 +176,14 @@ export async function writeLabels(img, level, writer, { name, data, cropStart, c
     }));
   }
 
-  // Register the new label image in labels/.
-  const names = [...new Set([...(await listLabels(img, writer)), name])];
+  // Register the new layer in its group.
+  const names = [...new Set([...(await listLayers(img, writer, group)), name])];
   if (v3) {
-    await writer.put("labels/zarr.json", json({
-      zarr_format: 3, node_type: "group", attributes: { ome: { version: img.omeVersion, labels: names } },
-    }));
+    const attributes = group === "labels" ? { ome: { version: img.omeVersion, labels: names } } : { [group]: names };
+    await writer.put(`${group}/zarr.json`, json({ zarr_format: 3, node_type: "group", attributes }));
   } else {
-    await writer.put("labels/.zgroup", json({ zarr_format: 2 }));
-    await writer.put("labels/.zattrs", json({ labels: names }));
+    await writer.put(`${group}/.zgroup`, json({ zarr_format: 2 }));
+    await writer.put(`${group}/.zattrs`, json({ [group]: names }));
   }
 }
 
@@ -188,20 +206,24 @@ function normalizer(dtype, window) {
   return max ? { offset: 0, scale: 1 / max } : { offset: 0, scale: 1 }; // floats: assume [0, 1]
 }
 
-/** The part of the crop inside chunk `idx`, as a full chunk-sized buffer; null if all zero. */
-function fillChunk(data, cropStart, cropShape, idx, chunks) {
-  const buf = new data.constructor(chunks[0] * chunks[1] * chunks[2]);
+/** The part of the crop inside chunk `idx` (all channels), as a full chunk-sized buffer; null if all zero. */
+function fillChunk(data, channels, cropStart, cropShape, idx, chunks) {
+  const chunkN = chunks[0] * chunks[1] * chunks[2];
+  const cropN = cropShape[0] * cropShape[1] * cropShape[2];
+  const buf = new data.constructor(channels * chunkN);
   const c0 = idx.map((i, k) => i * chunks[k]);
   const from = c0.map((c, k) => Math.max(c, cropStart[k]));
   const to = c0.map((c, k) => Math.min(c + chunks[k], cropStart[k] + cropShape[k]));
   let any = false;
-  for (let a = from[0]; a < to[0]; a++) {
-    for (let b = from[1]; b < to[1]; b++) {
-      const src = ((a - cropStart[0]) * cropShape[1] + (b - cropStart[1])) * cropShape[2] + (from[2] - cropStart[2]);
-      const dst = ((a - c0[0]) * chunks[1] + (b - c0[1])) * chunks[2] + (from[2] - c0[2]);
-      const row = data.subarray(src, src + to[2] - from[2]);
-      buf.set(row, dst);
-      if (!any) any = row.some((v) => v !== 0);
+  for (let ch = 0; ch < channels; ch++) {
+    for (let a = from[0]; a < to[0]; a++) {
+      for (let b = from[1]; b < to[1]; b++) {
+        const src = ch * cropN + ((a - cropStart[0]) * cropShape[1] + (b - cropStart[1])) * cropShape[2] + (from[2] - cropStart[2]);
+        const dst = ch * chunkN + ((a - c0[0]) * chunks[1] + (b - c0[1])) * chunks[2] + (from[2] - c0[2]);
+        const row = data.subarray(src, src + to[2] - from[2]);
+        buf.set(row, dst);
+        if (!any) any = row.some((v) => v !== 0);
+      }
     }
   }
   return any ? buf : null;

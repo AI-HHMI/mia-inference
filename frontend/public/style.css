@@ -33,3 +33,22 @@ p { margin: 0; }
 .hint { color: var(--muted); font-size: 12px; }
 .error { color: var(--error); }
 #dataset { word-break: break-all; }
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.label-row { display: flex; align-items: center; justify-content: space-between; }
+.label-row label { font-weight: 600; }
+button.info {
+  width: 20px; height: 20px; padding: 0; border-radius: 50%; font: italic 600 12px/1 Georgia, serif;
+  background: #fff; color: var(--muted); border: 1px solid var(--line);
+}
+button.info:hover, button.info[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+.card {
+  background: #f6f7f9; border: 1px solid var(--line); border-radius: 8px; padding: 12px;
+  font-size: 13px; display: flex; flex-direction: column; gap: 8px;
+}
+.card h2 { font-size: 14px; margin: 0; }
+.card dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; }
+.card dt { color: var(--muted); }
+.card dd { margin: 0; }
+.card a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.card a:hover { text-decoration: underline; }
