@@ -1,0 +1,178 @@
+// Neuroglancer in a same-origin iframe, driven through the `window.viewer` global that stock
+// Neuroglancer sets (the same bridge Fileglancer's View page uses), plus the crop box.
+//
+// Restoring the layer list makes Neuroglancer delete and rebuild every layer, so it happens only
+// at setup and when a result layer is added. Moving the crop edits the crop layer's annotations
+// in place.
+
+const CROP_LAYER = "crop";
+const CROP_ID = "crop";
+const BOX = 2; // AnnotationType.AXIS_ALIGNED_BOUNDING_BOX
+const UNIT_M = { angstrom: 1e-10, picometer: 1e-12, nanometer: 1e-9, micrometer: 1e-6, millimeter: 1e-3, centimeter: 1e-2, meter: 1 };
+
+/** Load Neuroglancer into `iframe` and resolve with a small handle once it is ready. */
+export function loadNeuroglancer(iframe, src = "neuroglancer/") {
+  return new Promise((resolve, reject) => {
+    iframe.addEventListener("load", () => {
+      const started = Date.now();
+      const poll = setInterval(() => {
+        const viewer = iframe.contentWindow?.viewer;
+        if (viewer) {
+          clearInterval(poll);
+          resolve(handle(viewer));
+        } else if (Date.now() - started > 30000) {
+          clearInterval(poll);
+          reject(new Error("Neuroglancer did not start."));
+        }
+      }, 200);
+    }, { once: true });
+    iframe.src = src;
+  });
+}
+
+function handle(viewer) {
+  const cropSource = () => viewer.layerManager.getLayerByName(CROP_LAYER)?.layer?.localAnnotations;
+
+  // While layers are rebuilt, they briefly exist without their selection state; if the mouse is
+  // over the viewer, Neuroglancer's hover update then fails ("Cannot set properties of undefined
+  // (setting 'localPositionValid')"). Pausing hover tracking avoids that; the next mouse move
+  // turns it back on.
+  const restore = (json) => {
+    viewer.mouseState.active = false;
+    viewer.state.restoreState(json);
+  };
+
+  return {
+    get: () => viewer.state.toJSON(),
+    set: restore,
+    onChange: (cb) => viewer.state.changed.add(cb),
+
+    /** Add a layer below the crop layer. */
+    addLayer(layer) {
+      const state = viewer.state.toJSON();
+      const others = state.layers.filter((l) => l.name !== CROP_LAYER && l.name !== layer.name);
+      restore({ ...state, layers: [...others, layer, ...state.layers.filter((l) => l.name === CROP_LAYER)] });
+    },
+
+    /** Set the crop box (global coordinates); creates the crop layer the first time. */
+    setCrop(pointA, pointB) {
+      const src = cropSource();
+      if (!src) {
+        const state = viewer.state.toJSON();
+        restore({ ...state, layers: [...(state.layers ?? []), cropLayer(state.dimensions, pointA, pointB)] });
+        return;
+      }
+      const box = { type: BOX, id: CROP_ID, pointA: Float32Array.from(pointA), pointB: Float32Array.from(pointB), description: "", relatedSegments: [], properties: [] };
+      if (src.get(CROP_ID)) {
+        const ref = src.getReference(CROP_ID);
+        src.update(ref, { ...ref.value, pointA: box.pointA, pointB: box.pointB });
+        ref.dispose();
+      } else {
+        src.add(box);
+      }
+      deleteOthers(src, CROP_ID);
+    },
+
+    /** If the user drew a new box, it becomes the crop and older boxes are removed. */
+    pruneCrops() {
+      const src = cropSource();
+      if (!src) return;
+      const boxes = [...src].filter((a) => a.type === BOX && !src.pending?.has(a.id));
+      if (boxes.length > 1) deleteOthers(src, boxes.at(-1).id);
+    },
+  };
+}
+
+function deleteOthers(src, keepId) {
+  for (const a of [...src]) {
+    if (a.id === keepId) continue;
+    const ref = src.getReference(a.id);
+    src.delete(ref);
+    ref.dispose();
+  }
+}
+
+function cropLayer(dimensions, pointA, pointB) {
+  return {
+    type: "annotation",
+    name: CROP_LAYER,
+    source: { url: "local://annotations", transform: { outputDimensions: dimensions } },
+    tool: "annotateBoundingBox",
+    annotationColor: "#ffd400",
+    annotations: [{ type: "axis_aligned_bounding_box", id: CROP_ID, pointA, pointB }],
+  };
+}
+
+/** Neuroglancer source URL for the image and for one of its label images. */
+export function imageSource(img) {
+  return `zarr${img.zarrVersion}://${img.url}/`;
+}
+export function labelLayer(img, name, { withNames = false, visible = true } = {}) {
+  const base = `${img.url}/labels/${encodeURIComponent(name)}`;
+  const source = [`zarr${img.zarrVersion}://${base}/`];
+  if (withNames) source.push(`precomputed://${base}/segment_properties`);
+  return { type: "segmentation", name, source, visible };
+}
+
+/** The crop box from the state, in voxels of `level` (spatial array order); null if none. */
+export function readCrop(state, img, level) {
+  const box = cropAnnotations(state).at(-1);
+  if (!box || !state.dimensions) return null;
+  const a = toVoxels(state, img, level, box.pointA);
+  const b = toVoxels(state, img, level, box.pointB);
+  if (!a || !b) return null;
+  // Neuroglancer stores points as float32: allow a little rounding error before floor/ceil.
+  const start = a.map((v, k) => Math.max(0, Math.floor(Math.min(v, b[k]) + 0.01)));
+  const stop = a.map((v, k) => Math.min(level.shape3[k], Math.ceil(Math.max(v, b[k]) - 0.01)));
+  return stop.every((s, k) => s > start[k]) ? { start, stop } : null;
+}
+
+/** Corners (global coordinates) of a `size`³ box (voxels of `level`) around the view center. */
+export function centeredBox(state, img, level, size) {
+  const center = toVoxels(state, img, level, state.position);
+  if (!center) return null;
+  const start = center.map((c, k) => {
+    const s = Math.min(size, level.shape3[k]);
+    return Math.max(0, Math.min(level.shape3[k] - s, Math.round(c - s / 2)));
+  });
+  const stop = start.map((s, k) => s + Math.min(size, level.shape3[k]));
+  return [toGlobal(state, img, level, start), toGlobal(state, img, level, stop)];
+}
+
+export function hasCrop(state) {
+  return cropAnnotations(state).length > 0;
+}
+
+// --- helpers ------------------------------------------------------------------------------
+
+function cropAnnotations(state) {
+  const layer = state.layers?.find((l) => l.name === CROP_LAYER);
+  return (layer?.annotations ?? []).filter((a) => a.type === "axis_aligned_bounding_box");
+}
+
+/** Per spatial axis k: index into the Neuroglancer dimensions and global-units -> axis-units factor. */
+function axisMap(state, img) {
+  const dimNames = Object.keys(state.dimensions ?? {});
+  return img.spatial.map((ax) => {
+    const { name, unit } = img.axes[ax];
+    const j = dimNames.indexOf(name);
+    if (j < 0) return null;
+    const [scale, ngUnit] = state.dimensions[name];
+    const factor = ngUnit === "m" && UNIT_M[unit] ? scale / UNIT_M[unit] : scale;
+    return { j, factor, ax };
+  });
+}
+
+function toVoxels(state, img, level, point) {
+  const map = axisMap(state, img);
+  if (!point || map.some((m) => !m)) return null;
+  return map.map(({ j, factor, ax }) => (point[j] * factor - level.translation[ax]) / level.scale[ax]);
+}
+
+function toGlobal(state, img, level, voxels) {
+  const point = [...state.position];
+  axisMap(state, img).forEach(({ j, factor, ax }, k) => {
+    point[j] = (voxels[k] * level.scale[ax] + level.translation[ax]) / factor;
+  });
+  return point;
+}

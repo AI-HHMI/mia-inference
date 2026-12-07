@@ -54,7 +54,12 @@ curl -s localhost:8000/v2/models/affinity_vitl | python -m json.tool
 ├── scripts/download_weights.py    # Fetch weights for all (or some) models into weights/<model>/
 ├── examples/                      # Client examples, one per model
 ├── weights/<model>/               # config.json + model.safetensors (git-ignored)
-└── k8s/deployment.yaml            # Deployment (weights initContainer, /dev/shm, probes) + Service
+├── frontend/                      # "Segment with MIA" page for Fileglancer (see section 5)
+│   ├── src/                       #   OME-Zarr I/O, tiling + Triton client, Neuroglancer bridge
+│   ├── nginx.conf.template        #   serves page + Neuroglancer, proxies /v2/models/* to Triton
+│   └── Containerfile              #   page + pinned Neuroglancer build + nginx
+├── k8s/deployment.yaml            # Deployment (weights initContainer, /dev/shm, probes) + Service
+└── k8s/frontend.yaml              # Frontend Deployment + Service + Ingress
 ```
 
 ## 1. Build the image
@@ -90,7 +95,8 @@ All models in `model_repository/` are loaded. To serve only some:
 
 ```bash
 docker run ... mia-inference:latest \
-  --model-repository=/models --model-control-mode=explicit --load-model=cellmap_vitl
+  --model-repository=/models --model-control-mode=explicit --load-model=cellmap_vitl \
+  --rate-limit=execution_count
 ```
 
 Check readiness and send test requests:
@@ -113,6 +119,73 @@ The examples send random noise, so the outputs only show that the pipeline works
 
 The initContainer runs `scripts/download_weights.py` from the same image, so it fetches weights for
 every model in the image.
+
+## 5. Segment from Fileglancer
+
+`frontend/` adds a **Segment with MIA** button next to Fileglancer's viewer buttons for OME-Zarr
+images. It opens a page with the dataset in Neuroglancer and a side panel: pick a model, place the
+yellow crop box (or draw one), name the layer, press **Segment**. The crop is cut into overlapping
+256³ tiles, segmented on Triton, stitched, and saved through Fileglancer as an OME-Zarr label image
+in the opened folder, `<dataset>/labels/<layer name>/`, which then appears as a Neuroglancer layer.
+
+| Model | Resolution used | Max crop | Saved as |
+|---|---|---|---|
+| `cellmap_vitl` | finest level ≥ 2 nm | 512³ | uint8 class IDs + class names for Neuroglancer |
+| `affinity_vitl` | level closest to 8 nm | 256³ | uint32 objects: connected components of the 3 short-range affinities > 0.5 |
+
+Everything runs in the browser; the container is static files plus nginx. The page reads the image
+through its data link, sends tiles to Triton through nginx (same origin, so no CORS), and writes
+results with the user's own Fileglancer session ([Fileglancer programmatic
+API](https://github.com/JaneliaSciComp/fileglancer/blob/main/docs/ProgrammaticAPI.md)), so files are
+created with the user's ownership and permissions. Nothing is stored on the server.
+
+**Deploy**
+
+```bash
+docker build -f frontend/Containerfile -t YOUR_REGISTRY/mia-frontend:latest frontend/
+docker push YOUR_REGISTRY/mia-frontend:latest
+# set the image and hostname in k8s/frontend.yaml, then:
+kubectl apply -f k8s/frontend.yaml
+```
+
+The frontend must be served over HTTPS under the same registrable domain as Fileglancer (e.g.
+`mia.int.janelia.org` next to `fileglancer.int.janelia.org`), because saving relies on Fileglancer's
+same-site session cookie.
+
+**Fileglancer configuration** (by its admins):
+
+```yaml
+# viewers.config.yaml (FGC_VIEWERS_CONFIG): add to the existing list
+viewers:
+  - manifest_url: "https://mia.int.janelia.org/fileglancer-viewer.yaml"
+    label: "Segment with MIA"
+
+# config.yaml: allow the page to save through the API
+api_allowed_origins:
+  - https://mia.int.janelia.org
+```
+
+Until the button exists, open `https://<frontend>/?url=<data link>` directly.
+
+**Several users:** each browser sends one tile at a time, so Triton's queue interleaves users and
+everyone progresses. `--rate-limit=execution_count` with the `rate_limiter` in each `config.pbtxt`
+makes the two models take turns on the GPU instead of running at once and running out of memory.
+
+**Try it locally**
+
+`frontend/dev/run.sh` builds the image and runs it next to a stand-in for Fileglancer's API
+(`frontend/dev/fileglancer_mock.py`: no login, writes like Fileglancer would). Saving to the real
+Fileglancer needs the deployed, same-site hostname.
+
+```bash
+# an OME-Zarr folder: results go into <folder>/labels/, or ./mia-dev-output/ if you can't write there
+frontend/dev/run.sh /path/to/image.zarr http://<triton-host>:8000
+# or a public one: results go to ./mia-dev-output/
+frontend/dev/run.sh https://janelia-cosem-datasets.s3.amazonaws.com/jrc_hela-2/jrc_hela-2.zarr/recon-1/em/fibsem-uint8 http://<triton-host>:8000
+```
+
+Open the printed `http://localhost:8080/?url=…` link. On a remote machine, forward ports 8080 and
+9000 first (VS Code's Ports tab, or `ssh -L 8080:localhost:8080 -L 9000:localhost:9000 <host>`).
 
 ## Adding a model
 

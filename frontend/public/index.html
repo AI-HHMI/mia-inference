@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Segment with MIA</title>
+  <link rel="icon" href="logo.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <iframe id="ng" title="Neuroglancer"></iframe>
+    <aside>
+      <h1><img src="logo.svg" alt=""> Segment with MIA</h1>
+      <p id="dataset" class="muted">Loading…</p>
+
+      <form id="open" hidden>
+        <label>Fileglancer data link
+          <input name="url" type="url" placeholder="https://fileglancer…/files/…" required>
+        </label>
+        <button>Open</button>
+      </form>
+
+      <form id="panel" hidden>
+        <label>Model
+          <select id="model"></select>
+        </label>
+
+        <fieldset>
+          <legend>Crop</legend>
+          <div class="row">
+            <select id="size" aria-label="Crop size"></select>
+            <button type="button" id="center" class="secondary">Move to view center</button>
+          </div>
+          <p id="cropinfo" class="muted"></p>
+          <p class="hint">Or draw your own: select the <b>crop</b> layer in Neuroglancer and Ctrl+click two corners.</p>
+        </fieldset>
+
+        <label>Layer name
+          <input id="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" title="Letters, digits, _ . -">
+        </label>
+
+        <button id="run">Segment</button>
+        <progress id="bar" value="0" max="1" hidden></progress>
+        <p id="status" role="status"></p>
+      </form>
+    </aside>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

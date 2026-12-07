@@ -1,0 +1,46 @@
+# Serves the MIA frontend and Neuroglancer, and forwards inference requests to Triton, all from one
+# origin: the page can then drive Neuroglancer's window.viewer and call Triton without CORS.
+# ${TRITON_URL} is filled in from the environment at container start (no trailing slash).
+
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # The page, its script and config are not content-hashed: always revalidate.
+    location / {
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Neuroglancer's bundles are content-hashed, except its index.html.
+    location /neuroglancer/ {
+        expires 30d;
+    }
+    location = /neuroglancer/index.html {
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Capability manifest Fileglancer fetches (cross-origin) to show the "Segment with MIA" button.
+    location = /fileglancer-viewer.yaml {
+        default_type text/yaml;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Triton: inference and model metadata only. Its model-control and repository APIs stay private.
+    location ~ ^/v2/models/[A-Za-z0-9_.-]+(/versions/[0-9]+)?(/infer|/ready|/config)?$ {
+        proxy_pass ${TRITON_URL};
+        proxy_http_version 1.1;
+        client_max_body_size 256m;       # a 256^3 float32 tile is 64 MB
+        proxy_request_buffering off;
+        proxy_buffering off;             # stream the (up to 200 MB) response back
+        proxy_read_timeout 300s;         # time spent waiting for the GPU, e.g. behind other users
+        proxy_send_timeout 300s;
+    }
+    location = /v2/health/ready {
+        proxy_pass ${TRITON_URL};
+    }
+    location /v2/ {
+        return 403;
+    }
+}

@@ -42,4 +42,4 @@ RUN mkdir -p /weights
 EXPOSE 8000 8001 8002
 
 ENTRYPOINT ["tritonserver"]
-CMD ["--model-repository=/models"]
+CMD ["--model-repository=/models", "--rate-limit=execution_count"]

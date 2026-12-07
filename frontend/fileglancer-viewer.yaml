@@ -1,0 +1,22 @@
+# Capability manifest (https://github.com/BioImageTools/capability-manifest) that adds a
+# "Segment with MIA" button next to Fileglancer's viewer buttons for OME-Zarr images.
+# Served by the container at ${MIA_PUBLIC_URL}/fileglancer-viewer.yaml (filled in at start).
+viewer:
+  name: "MIA Segment"
+  version: "0.1.0"
+  logo: "${MIA_PUBLIC_URL}/logo.svg"
+  template_url: "${MIA_PUBLIC_URL}/?url={DATA_URL}"
+
+capabilities:
+  ome_zarr_versions: [0.4, 0.5]
+  compression_codecs: ["blosc", "lz4", "zstd", "gzip", "zlib"]
+  rfcs_supported: []
+  axes: true
+  scale: true
+  translation: true
+  channels: false       # segments the first channel only
+  timepoints: false     # segments the first timepoint only
+  labels: true          # existing label images are listed as Neuroglancer layers
+  hcs_plates: false
+  bioformats2raw_layout: false
+  omero_metadata: false

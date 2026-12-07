@@ -33,8 +33,9 @@ spec:
           image: YOUR_REGISTRY/mia-inference:latest
           # To serve only some models, replace args with e.g.:
           #   ["--model-repository=/models", "--model-control-mode=explicit",
-          #    "--load-model=cellmap_vitl"]
-          args: ["--model-repository=/models"]
+          #    "--load-model=cellmap_vitl", "--rate-limit=execution_count"]
+          # --rate-limit: models take turns on the GPU (see rate_limiter in config.pbtxt).
+          args: ["--model-repository=/models", "--rate-limit=execution_count"]
           ports:
             - name: http
               containerPort: 8000

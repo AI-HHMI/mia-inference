@@ -23,10 +23,14 @@ output [
   }
 ]
 
+# With `tritonserver --rate-limit=execution_count`, every model needs the one "gpu" unit to run,
+# so models take turns on the GPU instead of running together and exhausting its memory
+# (a 256^3 request takes ~10-12 GiB). Requests wait in Triton's queue meanwhile.
 instance_group [
   {
     count: 1
     kind: KIND_GPU
+    rate_limiter { resources [ { name: "gpu" count: 1 } ] }
   }
 ]
 
