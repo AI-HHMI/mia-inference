@@ -1,5 +1,5 @@
-// Read an OME-Zarr image (v0.4 / Zarr v2 or v0.5 / Zarr v3) over HTTP, and write a label image
-// into its `labels/` group through a writer (see fileglancer.js).
+// Read an OME-Zarr image (v0.4 / Zarr v2 or v0.5 / Zarr v3) over HTTP, and write results into its
+// `labels/` and `predictions/` groups through a writer (see fileglancer.js).
 import * as zarr from "zarrita";
 
 const UNIT_NM = {
@@ -91,7 +91,7 @@ export async function listLayers(img, writer, group) {
  *   group "predictions": an OME-Zarr image with a leading channel axis named by `channelNames`,
  *                        only as large as the crop and placed by its translation, so nothing is
  *                        drawn outside it (0 would be black, not transparent)
- * `info` (e.g. model and date) is stored as the layer group's "mia" attribute; see readLayerInfo.
+ * `info` (e.g. model and date) is stored as the layer group's "mia" attribute.
  */
 export async function writeLayer(img, level, writer, {
   group, name, data, channels = 1, channelNames, cropStart, cropShape, properties, segmentNames, info, onProgress,
@@ -105,7 +105,6 @@ export async function writeLayer(img, level, writer, {
   const spatialChunks = extent.map((s) => Math.min(128, s));
   const shape = withC ? [channels, ...extent] : extent;
   const chunks = withC ? [channels, ...spatialChunks] : spatialChunks;
-  const dtype = data instanceof Uint32Array ? "uint32" : "uint8";
   const dir = `${group}/${name}`;
 
   for (const d of [group, dir, `${dir}/0`]) await writer.mkdir(d);
@@ -148,7 +147,7 @@ export async function writeLayer(img, level, writer, {
       })) } };
   if (v3) {
     await writer.put(`${dir}/0/zarr.json`, json({
-      zarr_format: 3, node_type: "array", shape, data_type: dtype,
+      zarr_format: 3, node_type: "array", shape, data_type: "uint8",
       chunk_grid: { name: "regular", configuration: { chunk_shape: chunks } },
       chunk_key_encoding: { name: "v2", configuration: { separator: "." } },
       fill_value: 0,
@@ -161,7 +160,7 @@ export async function writeLayer(img, level, writer, {
     }));
   } else {
     await writer.put(`${dir}/0/.zarray`, json({
-      zarr_format: 2, shape, chunks, dtype: dtype === "uint8" ? "|u1" : "<u4",
+      zarr_format: 2, shape, chunks, dtype: "|u1",
       compressor: { id: "gzip", level: 5 }, fill_value: 0, order: "C", filters: null,
       dimension_separator: ".",
     }));
@@ -190,17 +189,14 @@ export async function writeLayer(img, level, writer, {
   }
 }
 
-/**
- * What a saved layer <group>/<name> says about itself: its spatial voxel size (axis units) and
- * the "mia" attribute written by writeLayer (null for layers made elsewhere).
- */
-export async function readLayerInfo(img, reader, group, name) {
+/** Spatial voxel size (axis units) of the saved layer <group>/<name>. */
+export async function layerScale(img, reader, group, name) {
   const dir = `${group}/${name}`;
   const meta = await reader.getJSON(img.zarrVersion === 3 ? `${dir}/zarr.json` : `${dir}/.zattrs`);
   const attrs = img.zarrVersion === 3 ? meta?.attributes : meta;
   const ms = (img.zarrVersion === 3 ? attrs?.ome : attrs)?.multiscales?.[0];
   const scale = ms?.datasets?.[0]?.coordinateTransformations?.find((t) => t.type === "scale")?.scale ?? [];
-  return { scale: scale.slice(-3), mia: attrs?.mia ?? null }; // spatial axes come last
+  return scale.slice(-3); // spatial axes come last
 }
 
 // --- helpers ------------------------------------------------------------------------------

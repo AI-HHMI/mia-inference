@@ -3,7 +3,7 @@
 // predictions/<name> for multi-channel predictions such as affinities.
 import { Fileglancer } from "./fileglancer.js";
 import { getModel, MODELS } from "./models.js";
-import { listLayers, openImage, readLayerInfo, writeLayer } from "./omezarr.js";
+import { layerScale, listLayers, openImage, writeLayer } from "./omezarr.js";
 import { planPreprocessing } from "./preprocess.js";
 import { makeTiles, segment } from "./segment.js";
 import { affinityLayer, centeredBox, hasCrop, imageSource, labelLayer, levelCenter, loadNeuroglancer, readCrop } from "./viewer.js";
@@ -25,7 +25,7 @@ main().catch((err) => {
 
 async function main() {
   if (!dataUrl) {
-    $("dataset").textContent = "Open a dataset from Fileglancer, or paste a data link:";
+    $("dataset").textContent = "Paste the Fileglancer data link of an OME-Zarr image:";
     $("open").hidden = false;
     return;
   }
@@ -38,9 +38,10 @@ async function main() {
   const layers = [];
   for (const group of GROUPS) {
     for (const name of await listLayers(img, reader, group)) {
-      const info = await readLayerInfo(img, reader, group, name);
       taken.add(name);
-      layers.push(group === "labels" ? labelLayer(img, name, { visible: false }) : affinityLayer(img, name, info.scale, { visible: false }));
+      layers.push(group === "labels"
+        ? labelLayer(img, name, { visible: false })
+        : affinityLayer(img, name, await layerScale(img, reader, group, name), { visible: false }));
     }
   }
   $("dataset").textContent = img.name;

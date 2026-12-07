@@ -32,7 +32,7 @@ class UNETRNet(torch.nn.Module):
         return self.decoder_out(list(maps), x)
 
 
-def load_network(weights_dir: Path, device: torch.device) -> tuple[UNETRNet, dict]:
+def load_network(weights_dir: Path, device: torch.device) -> UNETRNet:
     """Build the network from `config.json` and load `model.safetensors` from `weights_dir`."""
     config_path = weights_dir / "config.json"
     weights_path = weights_dir / "model.safetensors"
@@ -45,4 +45,4 @@ def load_network(weights_dir: Path, device: torch.device) -> tuple[UNETRNet, dic
     config = json.loads(config_path.read_text())
     net = UNETRNet(config)
     net.load_state_dict(load_file(str(weights_path), device="cpu"))
-    return net.to(device).eval(), config
+    return net.to(device).eval()

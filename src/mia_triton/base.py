@@ -47,7 +47,7 @@ class DenseVolumeModel:
         weights_dir = Path(self.parameters.get("weights_dir") or weights_root / self.model_name)
 
         revision = self._check_revision(weights_dir)
-        self.net, self.config = load_network(weights_dir, self.device)
+        self.net = load_network(weights_dir, self.device)
         self.logger.log_info(f"{self.model_name}: loaded {weights_dir} ({revision}) on {self.device}")
 
     def execute(self, requests):

@@ -1,8 +1,8 @@
 {
-  "name": "mia-segment",
+  "name": "mia-model-hub",
   "private": true,
   "type": "module",
-  "description": "Browser frontend: segment a Fileglancer OME-Zarr crop with the MIA Triton models",
+  "description": "MIA Model Hub: run the MIA Triton models on a crop of an OME-Zarr image in the browser",
   "scripts": {
     "build": "rm -rf dist && cp -r public dist && esbuild src/main.js --bundle --format=esm --minify --sourcemap --outfile=dist/app.js"
   },
