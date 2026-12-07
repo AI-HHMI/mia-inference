@@ -1,7 +1,7 @@
 # MIA frontend: the "MIA AI@HHMI Model Hub" page + Neuroglancer + an nginx proxy to the Triton Service
 # (k8s/deployment.yaml). No GPU and no state; scale replicas freely.
 #
-# Replace YOUR_REGISTRY, and mia.example.org (3x) with the chosen hostname.
+# Replace mia.example.org (2x) with the chosen hostname.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,8 +27,6 @@ spec:
           env:
             - name: TRITON_URL
               value: http://mia-inference:8000
-            - name: MIA_PUBLIC_URL
-              value: https://mia.example.org
             # Set if Fileglancer's API is on another host than its data links (external_proxy_url):
             # - name: FILEGLANCER_URL
             #   value: https://fileglancer.int.janelia.org

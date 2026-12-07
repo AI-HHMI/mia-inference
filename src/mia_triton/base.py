@@ -46,8 +46,9 @@ class DenseVolumeModel:
         weights_root = Path(os.environ.get("MODEL_WEIGHTS_ROOT", "/weights"))
         weights_dir = Path(self.parameters.get("weights_dir") or weights_root / self.model_name)
 
+        revision = self._check_revision(weights_dir)
         self.net, self.config = load_network(weights_dir, self.device)
-        self.logger.log_info(f"{self.model_name}: loaded {weights_dir} on {self.device}")
+        self.logger.log_info(f"{self.model_name}: loaded {weights_dir} ({revision}) on {self.device}")
 
     def execute(self, requests):
         responses = []
@@ -87,6 +88,24 @@ class DenseVolumeModel:
             torch.cuda.empty_cache()
 
     # --- helpers ----------------------------------------------------------------------
+
+    def _check_revision(self, weights_dir: Path) -> str:
+        """Refuse weights from another Hugging Face commit than config.pbtxt's hf_revision.
+        scripts/download_weights.py records the commit in <weights_dir>/REVISION."""
+        pinned = self.parameters.get("hf_revision")
+        marker = weights_dir / "REVISION"
+        found = marker.read_text().strip() if marker.is_file() else None
+        if pinned and found and found != pinned:
+            raise RuntimeError(
+                f"{self.model_name}: weights in {weights_dir} are from commit {found[:7]}, but "
+                f"config.pbtxt pins {pinned[:7]}. Run scripts/download_weights.py to update them."
+            )
+        if pinned and not found:
+            self.logger.log_warn(
+                f"{self.model_name}: {marker} is missing, so the weights' commit can't be checked "
+                f"against the pinned {pinned[:7]}. Run scripts/download_weights.py to record it."
+            )
+        return f"revision {found[:7]}" if found else "revision unknown"
 
     def _read_input(self, request) -> torch.Tensor:
         arr = pb_utils.get_input_tensor_by_name(request, "image").as_numpy()

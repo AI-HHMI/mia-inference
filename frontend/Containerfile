@@ -22,9 +22,7 @@ FROM nginx:1.27-alpine
 COPY --from=app /app/dist /usr/share/nginx/html
 COPY --from=neuroglancer /ng/dist/client /usr/share/nginx/html/neuroglancer
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
-COPY fileglancer-viewer.yaml /etc/mia/fileglancer-viewer.yaml
 COPY --chmod=755 40-mia-config.sh /docker-entrypoint.d/40-mia-config.sh
 ENV TRITON_URL=http://mia-inference:8000 \
-    MIA_PUBLIC_URL= \
     FILEGLANCER_URL=
 EXPOSE 8080

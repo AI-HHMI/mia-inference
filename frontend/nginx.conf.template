@@ -20,13 +20,6 @@ server {
         add_header Cache-Control "no-cache" always;
     }
 
-    # Capability manifest Fileglancer fetches (cross-origin) to show the "MIA AI@HHMI Model Hub" button.
-    location = /fileglancer-viewer.yaml {
-        default_type text/yaml;
-        add_header Access-Control-Allow-Origin "*" always;
-        add_header Cache-Control "no-cache" always;
-    }
-
     # Triton: inference and model metadata only. Its model-control and repository APIs stay private.
     location ~ ^/v2/models/[A-Za-z0-9_.-]+(/versions/[0-9]+)?(/infer|/ready|/config)?$ {
         proxy_pass ${TRITON_URL};

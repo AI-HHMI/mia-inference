@@ -26,5 +26,5 @@ echo "Open:  http://localhost:8080/?url=http%3A%2F%2Flocalhost%3A9000%2Ffiles%2F
 echo "(On a remote machine, forward ports 8080 and 9000 first.)"
 echo
 "$engine" run --rm --name mia-frontend-dev -p 127.0.0.1:8080:8080 \
-  -e TRITON_URL="$triton" -e MIA_PUBLIC_URL=http://localhost:8080 -e FILEGLANCER_URL=http://localhost:9000 \
+  -e TRITON_URL="$triton" -e FILEGLANCER_URL=http://localhost:9000 \
   mia-frontend:dev 2>&1 | grep --line-buffered -v -E '" (200|206|304|404) |docker-entrypoint|notice'

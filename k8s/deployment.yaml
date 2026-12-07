@@ -14,8 +14,9 @@ spec:
       labels:
         app: mia-inference
     spec:
-      # Fetches weights for every model in /models into /weights/<model>/ (skips models already
-      # present). If you pre-populate a ReadOnlyMany PVC, you can remove this initContainer.
+      # Fetches weights for every model in /models into /weights/<model>/, at the commit pinned in
+      # its config.pbtxt (skips models already at that commit). If you pre-populate a
+      # ReadOnlyMany PVC with scripts/download_weights.py, you can remove this initContainer.
       initContainers:
         - name: fetch-weights
           image: ghcr.io/ai-hhmi/mia-inference:latest   # or a release, e.g. :0.2.0

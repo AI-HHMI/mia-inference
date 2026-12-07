@@ -34,7 +34,10 @@ instance_group [
   }
 ]
 
-# hf_repo_id: where scripts/download_weights.py fetches config.json + model.safetensors.
+# hf_repo_id, hf_revision: the Hugging Face repo and the commit of it that
+# scripts/download_weights.py fetches config.json + model.safetensors from. The server refuses
+# weights from another commit, so a new model version only arrives with a change here.
 # Weights are read from $MODEL_WEIGHTS_ROOT/affinity_vitl/ (set "weights_dir" to override).
 parameters: { key: "hf_repo_id", value: { string_value: "ai-hhmi/lmd-vitl-p8-affinity-lvd" } }
+parameters: { key: "hf_revision", value: { string_value: "023b244309a47fd2d93451cb0eaf92fb4426bd4b" } }
 parameters: { key: "size_multiple", value: { string_value: "8" } }
