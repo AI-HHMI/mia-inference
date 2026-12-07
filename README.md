@@ -70,14 +70,14 @@ frontend/dev/run.sh /path/to/image.zarr [TRITON_URL]   # default: the shared ser
 
 Results go into the folder, or into `./mia-dev-output/` for a read-only folder or a URL.
 
-**Deploy**: set the hostname in `k8s/frontend.yaml`, then `kubectl apply -f k8s/frontend.yaml`.
-Serve it over HTTPS on Fileglancer's domain (e.g. `mia.int.janelia.org`), because saving uses
-Fileglancer's same-site session cookie. For saving to work, the Fileglancer admins must add the
-Model Hub to Fileglancer's `config.yaml`:
+**Deploy**: `kubectl apply -f k8s/frontend.yaml` serves it at `https://mia-hub.int.janelia.org`. It
+must use HTTPS on Fileglancer's domain, because saving uses Fileglancer's same-site session
+cookie. For saving to work, the Fileglancer admins must also add the Model Hub to Fileglancer's
+`config.yaml`:
 
 ```yaml
 api_allowed_origins:
-  - https://mia.int.janelia.org
+  - https://mia-hub.int.janelia.org
 ```
 
 ## Releases

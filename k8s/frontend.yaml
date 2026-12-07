@@ -1,7 +1,7 @@
 # MIA frontend: the "MIA AI@HHMI Model Hub" page + Neuroglancer + an nginx proxy to the Triton Service
 # (k8s/deployment.yaml). No GPU and no state; scale replicas freely.
 #
-# Replace mia.example.org (2x) with the chosen hostname.
+# Served at https://mia-hub.int.janelia.org.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -67,10 +67,10 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
 spec:
   tls:
-    - hosts: [mia.example.org]
+    - hosts: [mia-hub.int.janelia.org]
       secretName: mia-frontend-tls
   rules:
-    - host: mia.example.org
+    - host: mia-hub.int.janelia.org
       http:
         paths:
           - path: /
