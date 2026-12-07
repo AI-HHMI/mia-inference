@@ -16,6 +16,9 @@ Fileglancer ── button ──▶ MIA Model Hub (browser) ── /v2/models/* 
          logged-in user
 ```
 
+A shared server runs inside Janelia at `http://mia-hub.int.janelia.org:8000`
+(`curl -i http://mia-hub.int.janelia.org:8000/v2/health/ready`).
+
 ## Models
 
 | Triton model | Weights | Input | Server output | Saved by the Model Hub |
@@ -64,7 +67,7 @@ docker run --rm --gpus all --shm-size=2g -p 8000:8000 -p 8001:8001 -p 8002:8002 
   -v "$(pwd)/weights:/weights:ro" mia-inference:latest
 
 curl -i localhost:8000/v2/health/ready
-pip install . && python examples/cellmap.py    # random input: checks the pipeline, not the output
+pip install . && python examples/cellmap.py --url localhost:8000   # random input: checks the pipeline, not the output
 ```
 
 To serve only some models, append
@@ -131,9 +134,12 @@ with the user's own session, so files belong to the user. Nothing is stored on t
 Fileglancer (no login). Open the link it prints.
 
 ```bash
-frontend/dev/run.sh /path/to/image.zarr http://<triton-host>:8000
-frontend/dev/run.sh https://janelia-cosem-datasets.s3.amazonaws.com/jrc_hela-2/jrc_hela-2.zarr/recon-1/em/fibsem-uint8 http://<triton-host>:8000
+frontend/dev/run.sh /path/to/image.zarr
+frontend/dev/run.sh https://janelia-cosem-datasets.s3.amazonaws.com/jrc_hela-2/jrc_hela-2.zarr/recon-1/em/fibsem-uint8
 ```
+
+Both use the shared server at `http://mia-hub.int.janelia.org:8000`; pass another Triton URL as the second
+argument, e.g. `http://localhost:8000` for your own.
 
 Results go into the image folder, or into `./mia-dev-output/<dataset>/` for a URL or a folder you can't write
 to. On a remote machine, forward ports 8080 and 9000 first (VS Code's Ports tab, or

@@ -9,7 +9,7 @@ import tritonclient.http as httpclient
 OFFSETS = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (10, 0, 0), (0, 10, 0), (0, 0, 10)]
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--url", default="localhost:8000")
+parser.add_argument("--url", default="mia-hub.int.janelia.org:8000", help="Triton server (host:port)")
 args = parser.parse_args()
 
 client = httpclient.InferenceServerClient(args.url)

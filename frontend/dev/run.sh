@@ -3,13 +3,13 @@
 #
 #   frontend/dev/run.sh <OME-Zarr folder | https URL of one> [TRITON_URL]
 #
-# TRITON_URL defaults to http://localhost:8000. Results are saved into <folder>/labels/
+# TRITON_URL defaults to the shared server, http://mia-hub.int.janelia.org:8000. Results are saved into <folder>/labels/
 # (or ./mia-dev-output/<dataset>/ for a URL or a read-only folder). Open the printed link;
 # Ctrl+C stops everything.
 set -euo pipefail
 
 source=${1:?usage: frontend/dev/run.sh <OME-Zarr folder or URL> [TRITON_URL]}
-triton=${2:-${TRITON_URL:-http://localhost:8000}}
+triton=${2:-${TRITON_URL:-http://mia-hub.int.janelia.org:8000}}
 here=$(cd "$(dirname "$0")" && pwd)
 engine=$(command -v docker || command -v podman)
 
