@@ -40,7 +40,8 @@ Axes are (x, y, z): arrays stored (z, y, x), as OME-Zarr usually is, need `trans
 │   ├── nginx.conf.template    serves the page + Neuroglancer, forwards /v2/models/* to Triton
 │   ├── Containerfile          page + pinned Neuroglancer build + nginx
 │   └── dev/                   run.sh + a stand-in for Fileglancer, for local testing
-└── k8s/                       deployment.yaml (Triton), frontend.yaml (Model Hub)
+├── k8s/                       deployment.yaml (Triton), frontend.yaml (Model Hub)
+└── .github/workflows/         release.yml: builds and pushes both images on a version tag
 ```
 
 ## Triton server
@@ -141,9 +142,7 @@ to. On a remote machine, forward ports 8080 and 9000 first (VS Code's Ports tab,
 **Deploy**
 
 ```bash
-docker build -f frontend/Containerfile -t YOUR_REGISTRY/mia-frontend:latest frontend/
-docker push YOUR_REGISTRY/mia-frontend:latest
-kubectl apply -f k8s/frontend.yaml      # after setting its image and hostname
+kubectl apply -f k8s/frontend.yaml      # after setting its hostname; the image comes from a release
 ```
 
 Serve it over HTTPS on the same registrable domain as Fileglancer (e.g. `mia.int.janelia.org`
@@ -162,6 +161,23 @@ api_allowed_origins:
 ```
 
 Until then, open `https://<host>/?url=<data link>` directly.
+
+## Releases
+
+Pushing a version tag on `master` builds both images and pushes them to the GitHub container
+registry ([.github/workflows/release.yml](.github/workflows/release.yml)):
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+| Image | Tags |
+| --- | --- |
+| `ghcr.io/ai-hhmi/mia-inference` (Triton + models) | `0.2.0`, `0.2`, `latest` |
+| `ghcr.io/ai-hhmi/mia-inference-frontend` (Model Hub) | `0.2.0`, `0.2`, `latest` |
+
+A pre-release tag such as `v0.2.0-rc1` is pushed only as `0.2.0-rc1`, not as `latest`. Tags on
+commits that aren't on `master` are refused. Deploy a fixed version (`:0.2.0`) rather than `:latest`.
 
 ## Adding a model
 

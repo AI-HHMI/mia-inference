@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: nginx
-          image: YOUR_REGISTRY/mia-frontend:latest
+          image: ghcr.io/ai-hhmi/mia-inference-frontend:latest   # or a release, e.g. :0.2.0
           ports:
             - name: http
               containerPort: 8080

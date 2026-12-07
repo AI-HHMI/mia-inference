@@ -18,7 +18,7 @@ spec:
       # present). If you pre-populate a ReadOnlyMany PVC, you can remove this initContainer.
       initContainers:
         - name: fetch-weights
-          image: YOUR_REGISTRY/mia-inference:latest
+          image: ghcr.io/ai-hhmi/mia-inference:latest   # or a release, e.g. :0.2.0
           command:
             - python3
             - /opt/mia-inference/scripts/download_weights.py
@@ -30,7 +30,7 @@ spec:
 
       containers:
         - name: triton
-          image: YOUR_REGISTRY/mia-inference:latest
+          image: ghcr.io/ai-hhmi/mia-inference:latest   # or a release, e.g. :0.2.0
           # To serve only some models, replace args with e.g.:
           #   ["--model-repository=/models", "--model-control-mode=explicit",
           #    "--load-model=cellmap_vitl", "--rate-limit=execution_count"]
