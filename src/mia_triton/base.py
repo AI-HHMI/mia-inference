@@ -20,8 +20,10 @@ class DenseVolumeModel:
     #: Name of the single output tensor, as declared in the model's config.pbtxt.
     output_name: str = ""
 
-    def postprocess(self, logits: torch.Tensor) -> torch.Tensor:
-        """Turn (B, C, X, Y, Z) logits into the output tensor (still on the device)."""
+    def postprocess(self, logits: torch.Tensor, requested: set) -> "torch.Tensor | dict":
+        """Turn (B, C, X, Y, Z) logits into the output tensor (still on the device), or into a
+        dict {output name: tensor} for models with several outputs. `requested` holds the output
+        names the client asked for, so a model can skip computing the others."""
         raise NotImplementedError
 
     # --- Triton interface -------------------------------------------------------------
@@ -53,14 +55,17 @@ class DenseVolumeModel:
             x = out = None
             try:
                 x = self._read_input(request)
+                requested = set(request.requested_output_names()) or {self.output_name}
                 with torch.inference_mode(), torch.autocast(
                     device_type=self.device.type,
                     dtype=torch.bfloat16,
                     enabled=self.device.type == "cuda",
                 ):
-                    out = self.postprocess(self.net(x))
-                tensor = pb_utils.Tensor(self.output_name, out.cpu().numpy())
-                responses.append(pb_utils.InferenceResponse(output_tensors=[tensor]))
+                    out = self.postprocess(self.net(x), requested)
+                if not isinstance(out, dict):
+                    out = {self.output_name: out}
+                tensors = [pb_utils.Tensor(name, t.cpu().numpy()) for name, t in out.items() if name in requested]
+                responses.append(pb_utils.InferenceResponse(output_tensors=tensors))
             except Exception as exc:
                 responses.append(
                     pb_utils.InferenceResponse(error=pb_utils.TritonError(str(exc)))

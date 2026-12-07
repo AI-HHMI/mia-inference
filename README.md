@@ -20,7 +20,7 @@ Fileglancer ── button ──▶ MIA Model Hub (browser) ── /v2/models/* 
 
 | Triton model | Weights | Input | Server output | Saved by the Model Hub |
 |---|---|---|---|---|
-| `cellmap_vitl` | [lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | the data's own voxel size, 2–8 nm | `labels` uint8 (B, X, Y, Z): CellMap class IDs 0–74 | label image `labels/<name>` with class names |
+| `cellmap_vitl` | [lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | the data's own voxel size, 2–8 nm | `labels` uint8 (B, X, Y, Z): CellMap class IDs 0–74; on request also `top_classes` / `top_probs` uint8 (B, 3, X, Y, Z): the 3 most likely classes and their softmax probabilities × 255 | label image `labels/<name>` with class names |
 | `affinity_vitl` | [lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | 8 nm isotropic | `affinities` fp16 (B, 6, X, Y, Z): sigmoid affinities, offsets (1,0,0) (0,1,0) (0,0,1) (10,0,0) (0,10,0) (0,0,10) | image `predictions/<name>`: 6 uint8 channels, shown as RGB |
 
 Both take `image` fp32 (B, 1, X, Y, Z) with intensities in [0, 1] and X, Y, Z multiples of 8.
@@ -116,9 +116,10 @@ input: {
 
 **Tiling per model**: `tiling: { size, stride, blend }` in `models.js`. Windows are always `size`
 voxels (256, the models' native input) and move inward at the dataset's edges. With
-`blend: "linear"` (affinities) overlapping windows are averaged with weights that rise linearly
-from each window's faces to its centre, as on the model cards; with `"none"` (class labels, which
-can't be averaged) each window keeps only its central `stride`³ core.
+`blend: "linear"` overlapping windows are averaged with weights that rise linearly from each
+window's faces to its centre, as on the model cards: affinities directly, class models through
+the server's `top_classes` / `top_probs` (the winning class per voxel after averaging). With
+`"none"`, or on a server without those outputs, each window keeps only its central `stride`³ core.
 
 Everything runs in the browser; the container only serves static files and forwards inference
 requests. The page reads the image through its Fileglancer data link and saves results through
@@ -169,7 +170,8 @@ For another `lmd-vitl-p8-*` model (DINOv3 ViT encoder + UNETR head):
 1. `model_repository/<name>/config.pbtxt`: copy an existing one; set `name`, the output tensor and
    `hf_repo_id`.
 2. `model_repository/<name>/1/model.py`: subclass `DenseVolumeModel`, set `output_name`, implement
-   `postprocess(logits)`.
+   `postprocess(logits, requested)`: return the output tensor, or a dict of tensors for several
+   outputs (`requested` is the set of outputs the client asked for).
 3. `python scripts/download_weights.py <name>` and rebuild the image.
 4. To offer it in the Model Hub, add an entry to `frontend/src/models.js` (fields documented at the
    top of the file).

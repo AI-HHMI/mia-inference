@@ -25,8 +25,10 @@
 //     blend           "none":   each window contributes only its central stride³ core, so every
 //                               kept voxel has (size − stride)/2 voxels of context on each side
 //                     "linear": overlapping windows are averaged with weights that rise linearly
-//                               from each window's faces to its centre (as on the model cards);
-//                               needs probabilities, so only for kind "affinities"
+//                               from each window's faces to its centre (as on the model cards).
+//                               Class models average the server's topOutputs (top-k classes and
+//                               their probabilities); without them, they fall back to "none"
+//   topOutputs      (semantic) Triton outputs with the top-k class IDs and probabilities × 255
 //   input           how to preprocess a dataset for this model (carried out by preprocess.js):
 //     channel         which channel to read, if the image has a channel axis (default 0)
 //     resolution      voxelNm:       isotropic voxel sizes (nm) the model runs at, in order of
@@ -72,10 +74,9 @@ export const MODELS = [
     kind: "semantic",
     classes: CELLMAP_CLASSES,
     maxCrop: 512,
-    secondsPerTile: 3,
-    // Class IDs can't be averaged: keep each window's central 128³ (64 voxels of context per
-    // side). True blending needs the server to return class probabilities.
-    tiling: { size: 256, stride: 128, blend: "none" },
+    secondsPerTile: 4, // 100 MB of top-3 classes and probabilities per window
+    tiling: { size: 256, stride: 128, blend: "linear" },
+    topOutputs: ["top_classes", "top_probs"],
     input: {
       channel: 0,
       resolution: { voxelNm: [2, 4, 8], otherwise: "resample", maxAnisotropy: 3 },

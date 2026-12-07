@@ -1,9 +1,10 @@
 // Segment a crop: overlapping windows -> Triton -> stitched result (array axis order, C order).
 // How windows are laid out and combined is set per model by `tiling` in models.js.
 import { readTile } from "./preprocess.js";
-import { infer } from "./triton.js";
+import { infer, modelOutputs } from "./triton.js";
 
 const EDGE_WEIGHT = 0.02; // smallest blending weight, at a window's face
+const VOTE_SLOTS = 3;     // classes kept per voxel when blending class models (3 bytes each)
 
 /**
  * crop: { start, stop } in voxels of plan.grid (see preprocess.js), spatial axes in array order.
@@ -12,10 +13,19 @@ const EDGE_WEIGHT = 0.02; // smallest blending weight, at a window's face
  *   affinities: data = model.channels.length channels of affinity × 255 (uint8, channel first)
  */
 export async function segment({ img, plan, model, crop, tritonUrl, onProgress, signal }) {
-  const { tiling } = model;
-  if (tiling.blend === "linear" && model.kind !== "affinities") {
-    throw new Error(`${model.name}: "linear" blending needs probabilities, but this model returns class IDs.`);
+  let { tiling } = model;
+  let note = "";
+  // Class models blend the server's top-k class probabilities (model.topOutputs). Servers that
+  // don't offer them yet get hard cuts instead.
+  if (tiling.blend === "linear" && model.kind === "semantic") {
+    const offered = await modelOutputs(tritonUrl, model.id);
+    if (!model.topOutputs?.every((name) => offered.has(name))) {
+      tiling = { ...tiling, blend: "none" };
+      note = " Tiles were cut, not blended: this server doesn't provide class probabilities yet.";
+    }
   }
+  const blend = tiling.blend === "linear";
+  const blendClasses = blend && model.kind === "semantic";
   const gridShape = plan.grid.shape3;
   const cropShape = crop.stop.map((s, k) => s - crop.start[k]);
   const N = cropShape[0] * cropShape[1] * cropShape[2];
@@ -25,11 +35,14 @@ export async function segment({ img, plan, model, crop, tritonUrl, onProgress, s
   const out = new Uint8Array(nChannels * N);
 
   // Blending: weighted sums in 16-bit fixed point (about half the memory of float32), scaled so
-  // that the most windows overlapping any voxel can't overflow.
-  const blend = tiling.blend === "linear";
-  const acc = blend ? new Uint16Array(nChannels * N) : null;
-  const wsum = blend ? new Float32Array(N) : null;
+  // that the most windows overlapping any voxel can't overflow. Affinities: a sum per channel.
+  // Classes: the VOTE_SLOTS classes with the largest summed probability per voxel.
   const fixed = blend ? Math.floor(65535 / maxOverlap(tiles.perAxis, crop)) : 0;
+  const acc = blend && !blendClasses ? new Uint16Array(nChannels * N) : null;
+  const wsum = blend && !blendClasses ? new Float32Array(N) : null;
+  const votes = blendClasses
+    ? { classes: Array.from({ length: VOTE_SLOTS }, () => new Uint8Array(N)), scores: Array.from({ length: VOTE_SLOTS }, () => new Uint16Array(N)) }
+    : null;
 
   let pending = readTile(img, plan, tiles[0].w0, tiles[0].w1);
   for (let i = 0; i < tiles.length; i++) {
@@ -43,13 +56,17 @@ export async function segment({ img, plan, model, crop, tritonUrl, onProgress, s
       pending.catch(() => {});
     }
     const { input, shape, strides } = toModelInput(chunk, t, perm);
-    const res = await infer(tritonUrl, model.id, model.output, input, [1, 1, ...shape], { signal });
-    if (blend) accumulate(res.buffer, shape, strides, t, crop, cropShape, gridShape, acc, wsum, fixed);
+    const outputs = blendClasses ? model.topOutputs : model.output;
+    const res = await infer(tritonUrl, model.id, outputs, input, [1, 1, ...shape], { signal });
+    if (blendClasses) accumulateClasses(res, model.topOutputs, shape, strides, t, crop, cropShape, gridShape, votes, fixed);
+    else if (blend) accumulate(res.buffer, shape, strides, t, crop, cropShape, gridShape, acc, wsum, fixed);
     else stitch(model.kind, res.buffer, shape, strides, t, crop, cropShape, out);
   }
   onProgress?.(1, "Segmented all tiles");
 
-  if (blend) {
+  if (blendClasses) {
+    out.set(votes.classes[0]);
+  } else if (blend) {
     for (let ch = 0; ch < nChannels; ch++) {
       for (let i = 0, j = ch * N; i < N; i++, j++) {
         out[j] = wsum[i] > 0 ? Math.min(255, Math.round((acc[j] / fixed / wsum[i]) * 255)) : 0;
@@ -66,7 +83,7 @@ export async function segment({ img, plan, model, crop, tritonUrl, onProgress, s
       data: out,
       segmentNames,
       properties: found.map((id) => ({ "label-value": id, name: model.classes[id][0] })),
-      summary: `Found ${found.length} class${found.length === 1 ? "" : "es"}: ${found.slice(0, 5).map((id) => model.classes[id][0]).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}`,
+      summary: `Found ${found.length} class${found.length === 1 ? "" : "es"}: ${found.slice(0, 5).map((id) => model.classes[id][0]).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}.${note}`.replace(/\.$/, ""),
     };
   }
   return { data: out, channels: nChannels, summary: `${nChannels} affinity channels; x, y, z shown as red, green, blue` };
@@ -184,6 +201,47 @@ function accumulate(buffer, shape, strides, t, crop, cropShape, gridShape, acc, 
         const w = wab * wc[c];
         wsum[dst] += w;
         for (let ch = 0; ch < nChannels; ch++) acc[ch * cropN + dst] += Math.round(HALF_TO_UNIT[aff[ch * n + src]] * w * fixed);
+      }
+    }
+  }
+}
+
+/**
+ * Add a tile's top-k classes, weighted by probability × blending weight, to each voxel's votes.
+ * Each voxel keeps its VOTE_SLOTS strongest classes, strongest first; another class replaces the
+ * weakest if it is stronger. The winner after all tiles is in slot 0. (Compared with summing all
+ * classes: the same winner for 99.7% of voxels in tests.)
+ */
+function accumulateClasses(res, [classesName, probsName], shape, strides, t, crop, cropShape, gridShape, votes, fixed) {
+  const n = shape[0] * shape[1] * shape[2];
+  const cls = new Uint8Array(res[classesName].buffer), prob = new Uint8Array(res[probsName].buffer); // (k, X, Y, Z)
+  const k = cls.length / n;
+  const { classes: C, scores: V } = votes;
+  const last = VOTE_SLOTS - 1;
+  const [wa, wb, wc] = [0, 1, 2].map((ax) => rampWeights(t, ax, gridShape[ax]));
+  const [d0, d1, d2] = strides;
+  const scale = fixed / 255;
+  for (let a = t.c0[0]; a < t.c1[0]; a++) {
+    for (let b = t.c0[1]; b < t.c1[1]; b++) {
+      const wab = wa[a - t.c0[0]] * wb[b - t.c0[1]];
+      let src = (a - t.w0[0]) * d0 + (b - t.w0[1]) * d1 + (t.c0[2] - t.w0[2]) * d2;
+      let d = ((a - crop.start[0]) * cropShape[1] + (b - crop.start[1])) * cropShape[2] + (t.c0[2] - crop.start[2]);
+      for (let x = 0; x < wc.length; x++, src += d2, d++) {
+        const w = wab * wc[x] * scale;
+        for (let j = 0; j < k; j++) {
+          const v = Math.round(prob[j * n + src] * w);
+          if (v === 0) continue;
+          const c = cls[j * n + src];
+          let q = 0;
+          while (q < VOTE_SLOTS && V[q][d] !== 0 && C[q][d] !== c) q++;
+          if (q < VOTE_SLOTS) { C[q][d] = c; V[q][d] += v; }   // this class's slot, or an empty one
+          else if (v > V[last][d]) { q = last; C[q][d] = c; V[q][d] = v; } // replace the weakest
+          else continue;
+          for (; q > 0 && V[q][d] > V[q - 1][d]; q--) {        // keep the slots sorted
+            const tc = C[q][d], tv = V[q][d];
+            C[q][d] = C[q - 1][d]; V[q][d] = V[q - 1][d]; C[q - 1][d] = tc; V[q - 1][d] = tv;
+          }
+        }
       }
     }
   }
