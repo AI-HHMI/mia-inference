@@ -89,9 +89,10 @@ export async function listLayers(img, writer, group) {
  *   group "predictions": an OME-Zarr image with a leading channel axis named by `channelNames`,
  *                        only as large as the crop and placed by its translation, so nothing is
  *                        drawn outside it (0 would be black, not transparent)
+ * `info` (e.g. model and date) is stored as the layer group's "mia" attribute; see readLayerInfo.
  */
 export async function writeLayer(img, level, writer, {
-  group, name, data, channels = 1, channelNames, cropStart, cropShape, properties, segmentNames, onProgress,
+  group, name, data, channels = 1, channelNames, cropStart, cropShape, properties, segmentNames, info, onProgress,
 }) {
   const v3 = img.zarrVersion === 3;
   const withC = channels > 1;
@@ -154,7 +155,7 @@ export async function writeLayer(img, level, writer, {
     }));
     await writer.put(`${dir}/zarr.json`, json({
       zarr_format: 3, node_type: "group",
-      attributes: { ome: { version: img.omeVersion, multiscales: [multiscale], ...extra } },
+      attributes: { ome: { version: img.omeVersion, multiscales: [multiscale], ...extra }, ...(info ? { mia: info } : {}) },
     }));
   } else {
     await writer.put(`${dir}/0/.zarray`, json({
@@ -163,7 +164,7 @@ export async function writeLayer(img, level, writer, {
       dimension_separator: ".",
     }));
     await writer.put(`${dir}/.zgroup`, json({ zarr_format: 2 }));
-    await writer.put(`${dir}/.zattrs`, json({ multiscales: [multiscale], ...extra }));
+    await writer.put(`${dir}/.zattrs`, json({ multiscales: [multiscale], ...extra, ...(info ? { mia: info } : {}) }));
   }
 
   // Segment names for Neuroglancer (precomputed segment-properties format).
@@ -185,6 +186,19 @@ export async function writeLayer(img, level, writer, {
     await writer.put(`${group}/.zgroup`, json({ zarr_format: 2 }));
     await writer.put(`${group}/.zattrs`, json({ [group]: names }));
   }
+}
+
+/**
+ * What a saved layer <group>/<name> says about itself: its spatial voxel size (axis units) and
+ * the "mia" attribute written by writeLayer (null for layers made elsewhere).
+ */
+export async function readLayerInfo(img, reader, group, name) {
+  const dir = `${group}/${name}`;
+  const meta = await reader.getJSON(img.zarrVersion === 3 ? `${dir}/zarr.json` : `${dir}/.zattrs`);
+  const attrs = img.zarrVersion === 3 ? meta?.attributes : meta;
+  const ms = (img.zarrVersion === 3 ? attrs?.ome : attrs)?.multiscales?.[0];
+  const scale = ms?.datasets?.[0]?.coordinateTransformations?.find((t) => t.type === "scale")?.scale ?? [];
+  return { scale: scale.slice(-3), mia: attrs?.mia ?? null }; // spatial axes come last
 }
 
 // --- helpers ------------------------------------------------------------------------------

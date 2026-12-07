@@ -1,18 +1,20 @@
-// MIA AI@HHMI Model Hub: pick a model and a crop in Neuroglancer, run it on the Triton server, and
-// save the result as a new layer inside the opened OME-Zarr folder: labels/<name> for class labels,
+// MIA Model Hub: pick a model and a crop in Neuroglancer, run it on the Triton server, and save the
+// result as a new layer inside the opened OME-Zarr folder: labels/<name> for class labels,
 // predictions/<name> for multi-channel predictions such as affinities.
 import { Fileglancer } from "./fileglancer.js";
-import { getModel, MODELS } from "./models.js";
-import { listLayers, openImage, writeLayer } from "./omezarr.js";
+import { getModel, MODELS, voxelSizeSupported } from "./models.js";
+import { listLayers, openImage, readLayerInfo, writeLayer } from "./omezarr.js";
 import { segment } from "./segment.js";
 import { affinityLayer, centeredBox, hasCrop, imageSource, labelLayer, loadNeuroglancer, readCrop } from "./viewer.js";
 
 const $ = (id) => document.getElementById(id);
 const SIZES = [128, 256, 384, 512];
+const GROUPS = ["labels", "predictions"];
 
 const dataUrl = new URLSearchParams(location.search).get("url")?.replace(/\/+$/, "");
 let img, ng, fg, folder, session = false, abort = null;
-const existing = { labels: [], predictions: [] }; // layer names already in the folder
+const taken = new Set(); // layer names already in the dataset (labels/ and predictions/)
+let estimate = 0;      // expected seconds for the current crop, shown before the first tile is done
 
 main().catch((err) => {
   $("dataset").textContent = err.message;
@@ -31,9 +33,14 @@ async function main() {
 
   img = await openImage(dataUrl);
   const reader = { getJSON: (rel) => fetch(`${dataUrl}/${rel}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null) };
-  for (const group of Object.keys(existing)) existing[group] = await listLayers(img, reader, group);
-  const predictionLayers = await Promise.all(existing.predictions.map(async (n) =>
-    affinityLayer(img, n, await spatialScale(reader, `predictions/${n}`), { visible: false })));
+  const layers = [];
+  for (const group of GROUPS) {
+    for (const name of await listLayers(img, reader, group)) {
+      const info = await readLayerInfo(img, reader, group, name);
+      taken.add(name);
+      layers.push(group === "labels" ? labelLayer(img, name, { visible: false }) : affinityLayer(img, name, info.scale, { visible: false }));
+    }
+  }
   $("dataset").textContent = img.name;
   $("dataset").title = dataUrl;
 
@@ -45,14 +52,7 @@ async function main() {
   $("panel").hidden = false;
 
   ng = await loadNeuroglancer($("ng"));
-  ng.set({
-    layout: "4panel",
-    layers: [
-      { type: "image", name: img.name, source: imageSource(img) },
-      ...existing.labels.map((n) => labelLayer(img, n, { visible: false })),
-      ...predictionLayers,
-    ],
-  });
+  ng.set({ layout: "4panel", layers: [{ type: "image", name: img.name, source: imageSource(img) }, ...layers] });
 
   // Once the image has loaded (Neuroglancer then knows the dimensions), place a default crop, and
   // keep the crop text up to date. A failed read (e.g. a network hiccup while fetching the level's
@@ -67,8 +67,9 @@ async function main() {
       ng.pruneCrops();
       await showCrop();
     } catch (err) {
+      $("cropsize").textContent = "";
       $("cropinfo").textContent = `Couldn't read the image (${err.message}). Retrying…`;
-      $("cropinfo").className = "error";
+      $("cropinfo").className = "error small";
       scheduled = true;
       setTimeout(update, 2000);
     }
@@ -106,12 +107,12 @@ async function run(loggedIn, tritonUrl) {
   abort = new AbortController();
   setRunning(true);
   try {
-    status("Connecting to Fileglancer…");
+    progress(0, "Connecting to Fileglancer…");
     await loggedIn;
     session = true;
     folder ??= await fg.resolveDataLink(dataUrl);
     const writer = fg.writer(folder);
-    for (const group of Object.keys(existing)) {
+    for (const group of GROUPS) {
       if (await writer.exists(`${group}/${name}`)) throw new Error(`A layer named “${name}” already exists. Pick another name.`);
     }
 
@@ -127,17 +128,18 @@ async function run(loggedIn, tritonUrl) {
     });
     abort.signal.throwIfAborted();
     const group = model.kind === "affinities" ? "predictions" : "labels";
+    const mia = { model: model.id, modelName: model.name, created: new Date().toISOString(), level: level.path, crop };
     await writeLayer(img, level, writer, {
       group, name, data: result.data, channels: result.channels, channelNames: model.channels,
       cropStart: crop.start, cropShape: crop.stop.map((s, k) => s - crop.start[k]),
-      properties: result.properties, segmentNames: result.segmentNames,
+      properties: result.properties, segmentNames: result.segmentNames, info: mia,
       onProgress: (f) => progress(0.9 + 0.1 * f, "Saving to Fileglancer"),
     });
 
-    existing[group].push(name);
     const spatial = img.spatial.map((ax) => level.scale[ax]);
     ng.addLayer(group === "labels" ? labelLayer(img, name, { withNames: !!result.segmentNames }) : affinityLayer(img, name, spatial));
-    status(`Saved as ${group}/${name}. ${result.summary}.`);
+    taken.add(name);
+    status(`Saved as ${group}/${name} in ${clock(elapsed())}. ${result.summary}.`);
     $("name").value = nextName();
   } catch (err) {
     status(abort.signal.aborted ? "Cancelled." : err.message, !abort.signal.aborted);
@@ -160,11 +162,13 @@ async function moveCrop() {
   if (box) ng.setCrop(...box);
 }
 
+/** Crop size in physical units, then voxels, resolution, tiles and the time estimate. */
 async function showCrop() {
   const level = await currentLevel();
   const crop = readCrop(ng.get(), img, level);
-  const nm = level.nm.map((v) => +v.toFixed(1)).join(" × ");
+  showVoxelWarning(level);
   if (!crop) {
+    $("cropsize").textContent = "";
     $("cropinfo").textContent = "No crop yet.";
     return;
   }
@@ -172,11 +176,34 @@ async function showCrop() {
   const tiles = size.reduce((n, s) => n * Math.ceil(s / 192), 1);
   const { maxCrop: max, secondsPerTile } = currentModel();
   const tooBig = size.some((s) => s > max);
-  const secs = tiles * secondsPerTile;
-  const eta = secs < 90 ? `${Math.max(5, Math.round(secs / 5) * 5)} s` : `${Math.round(secs / 60)} min`;
-  $("cropinfo").textContent = `${size.join(" × ")} voxels at ${nm} nm · ${tiles} tile${tiles > 1 ? "s" : ""}, about ${eta}` +
-    (tooBig ? ` · too large, max ${max} per side` : "");
-  $("cropinfo").className = tooBig ? "error" : "muted";
+  estimate = tiles * secondsPerTile;
+  const eta = estimate < 90 ? `${Math.max(5, Math.round(estimate / 5) * 5)} s` : `${Math.round(estimate / 60)} min`;
+  const same = (xs) => xs.every((x) => x === xs[0]);
+  const nm = level.nm.map((v) => +v.toFixed(1));
+  $("cropsize").textContent = physical(size.map((s, k) => s * level.nm[k]));
+  $("cropinfo").textContent =
+    `${same(size) ? `${size[0]}³` : size.join(" × ")} voxels at ${same(nm) ? nm[0] : nm.join(" × ")} nm · ` +
+    `${tiles} tile${tiles > 1 ? "s" : ""}, about ${eta}` + (tooBig ? ` · too large, max ${max}³` : "");
+  $("cropinfo").className = tooBig ? "error small" : "muted small";
+}
+
+/** Warn when the model would run at a voxel size it isn't meant for (see supportedNm in models.js). */
+function showVoxelWarning(level) {
+  const model = currentModel();
+  const ok = voxelSizeSupported(model, level.nm);
+  $("voxelwarn").hidden = ok;
+  if (!ok) {
+    const nm = level.nm.map((v) => +v.toFixed(2)).join(" × ");
+    const sizes = model.supportedNm.join(", ").replace(/, (\d+)$/, " or $1");
+    $("voxelwarn").textContent = `This dataset runs at ${nm} nm. ${model.name} expects ${sizes} nm isotropic voxels, so results may be poor.`;
+  }
+}
+
+/** "2.05 × 2.05 × 2.05 µm" (or nm for small crops), in array axis order. */
+function physical(sizesNm) {
+  const um = Math.max(...sizesNm) >= 1000;
+  const fmt = (nm) => (um ? (nm / 1000).toFixed(nm < 10000 ? 2 : 1) : String(Math.round(nm)));
+  return `${sizesNm.map(fmt).join(" × ")} ${um ? "µm" : "nm"}`;
 }
 
 function updateSizes() {
@@ -189,18 +216,11 @@ function updateSizes() {
 function nextName() {
   const base = currentModel().layerPrefix;
   let i = 1;
-  const taken = new Set([...existing.labels, ...existing.predictions]);
   while (taken.has(`${base}_${i}`)) i++;
   return `${base}_${i}`;
 }
 
-/** Spatial voxel size of a saved layer, read from its OME-Zarr metadata. */
-async function spatialScale(reader, dir) {
-  const meta = await reader.getJSON(img.zarrVersion === 3 ? `${dir}/zarr.json` : `${dir}/.zattrs`);
-  const ms = (img.zarrVersion === 3 ? meta?.attributes?.ome : meta)?.multiscales?.[0];
-  const scale = ms?.datasets?.[0]?.coordinateTransformations?.find((t) => t.type === "scale")?.scale ?? [];
-  return scale.slice(-3); // spatial axes come last
-}
+// --- model info ---------------------------------------------------------------------------
 
 function currentModel() {
   return getModel($("model").value);
@@ -209,14 +229,9 @@ function currentModel() {
 /** Fill the info card (description, details, Hugging Face link) for the selected model. */
 function showModelInfo() {
   const m = currentModel();
-  const el = (tag, props = {}, ...children) => {
-    const e = Object.assign(document.createElement(tag), props);
-    e.append(...children);
-    return e;
-  };
   const rows = { ...m.details, "Largest crop": `${m.maxCrop}³ voxels` };
   $("modelinfo").replaceChildren(
-    el("h2", { textContent: m.name }),
+    el("h3", { textContent: m.name }),
     ...m.description.map((text) => el("p", { textContent: text })),
     el("dl", {}, ...Object.entries(rows).flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })])),
     el("a", { href: `https://huggingface.co/${m.huggingface}`, target: "_blank", rel: "noopener", textContent: `${m.huggingface} on Hugging Face ↗` }),
@@ -239,20 +254,57 @@ async function checkAllowed() {
   } catch { /* older Fileglancer without this endpoint: find out on save */ }
 }
 
+// --- progress -----------------------------------------------------------------------------
+
+let started = 0, fraction = 0, ticker = null;
+
 function setRunning(running) {
   for (const id of ["model", "size", "center", "name"]) $(id).disabled = running;
   $("run").textContent = running ? "Cancel" : "Segment";
   $("run").classList.toggle("cancel", running);
-  $("bar").hidden = !running;
-  if (running) progress(0, "");
+  $("progress").hidden = !running;
+  clearInterval(ticker);
+  if (running) {
+    started = performance.now();
+    status("");
+    progress(0, "");
+    ticker = setInterval(showTimes, 500);
+  }
 }
 
 function progress(f, msg) {
+  fraction = f;
   $("bar").value = f;
-  if (msg) status(msg);
+  if (msg) $("phase").textContent = msg;
+  showTimes();
+}
+
+/**
+ * "0:24 elapsed · ~0:40 left". Starts from the crop's estimate and moves to the measured pace over
+ * the first 30% (the first tile also pays for connecting and the first reads, so it runs slow).
+ */
+function showTimes() {
+  const secs = elapsed();
+  const fromEstimate = Math.max(0, estimate - secs);
+  const fromPace = fraction > 0 ? (secs * (1 - fraction)) / fraction : fromEstimate;
+  const w = Math.min(1, fraction / 0.3);
+  const left = w * fromPace + (1 - w) * fromEstimate;
+  $("times").textContent = `${clock(secs)} elapsed · ~${clock(left)} left`;
+}
+
+const elapsed = () => (performance.now() - started) / 1000;
+function clock(seconds) {
+  const t = Math.round(seconds);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 }
 
 function status(msg, isError = false) {
   $("status").textContent = msg;
-  $("status").className = isError ? "error" : "muted";
+  $("status").className = `${isError ? "error" : "muted"} small`;
+}
+
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
 }

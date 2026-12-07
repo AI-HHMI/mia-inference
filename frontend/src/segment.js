@@ -21,7 +21,7 @@ export async function segment({ img, level, model, crop, tritonUrl, onProgress, 
   let pending = img.read(level, tiles[0].w0, tiles[0].w1);
   for (let i = 0; i < tiles.length; i++) {
     signal?.throwIfAborted();
-    onProgress?.(i / tiles.length, `Segmenting tile ${i + 1} of ${tiles.length}`);
+    onProgress?.(i / tiles.length, `Tile ${i + 1} of ${tiles.length}`);
     const t = tiles[i];
     const chunk = await pending;
     if (i + 1 < tiles.length) {

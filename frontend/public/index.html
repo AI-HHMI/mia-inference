@@ -11,44 +11,52 @@
   <main>
     <iframe id="ng" title="Neuroglancer"></iframe>
     <aside>
-      <h1><img src="logo.svg" alt=""> MIA Model Hub</h1>
-      <p id="dataset" class="muted">Loading…</p>
+      <header>
+        <h1>MIA Model Hub</h1>
+        <p id="dataset" class="muted mono">Loading…</p>
+      </header>
 
       <form id="open" hidden>
-        <label>Fileglancer data link
-          <input name="url" type="url" placeholder="https://fileglancer…/files/…" required>
-        </label>
-        <button>Open</button>
+        <label for="url">Fileglancer data link</label>
+        <input id="url" name="url" type="url" placeholder="https://fileglancer…/files/…" required>
+        <button class="primary">Open</button>
       </form>
 
       <form id="panel" hidden>
-        <div class="field">
-          <div class="label-row">
-            <label for="model">Model</label>
-            <button type="button" id="info" class="info" aria-expanded="false" aria-controls="modelinfo"
-                    title="About this model" aria-label="About this model">i</button>
-          </div>
+        <section>
+          <h2><label for="model"><span class="num">1</span>Model</label>
+            <button type="button" id="info" class="link" aria-expanded="false" aria-controls="modelinfo">About</button>
+          </h2>
           <select id="model"></select>
-          <div id="modelinfo" class="card" hidden></div>
-        </div>
+          <div id="modelinfo" class="about" hidden></div>
+        </section>
 
-        <fieldset>
-          <legend>Crop</legend>
+        <section>
+          <h2><span><span class="num">2</span>Region</span></h2>
           <div class="row">
             <select id="size" aria-label="Crop size"></select>
-            <button type="button" id="center" class="secondary">Move to view center</button>
+            <button type="button" id="center">Move to view center</button>
           </div>
-          <p id="cropinfo" class="muted"></p>
-          <p class="hint">Or draw your own: select the <b>crop</b> layer in Neuroglancer and Ctrl+click two corners.</p>
-        </fieldset>
+          <p id="cropsize" class="mono"></p>
+          <p id="cropinfo" class="muted small"></p>
+          <p id="voxelwarn" class="warn small" role="alert" hidden></p>
+          <details class="hint">
+            <summary>Draw your own box</summary>
+            In Neuroglancer, select the <b>crop</b> layer, then Ctrl+click two opposite corners.
+          </details>
+        </section>
 
-        <label>Layer name
-          <input id="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" title="Letters, digits, _ . -">
-        </label>
-
-        <button id="run">Segment</button>
-        <progress id="bar" value="0" max="1" hidden></progress>
-        <p id="status" role="status"></p>
+        <section>
+          <h2><label for="name"><span class="num">3</span>Run</label></h2>
+          <input id="name" required pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" title="Layer name: letters, digits, _ . -"
+                 placeholder="Layer name">
+          <button id="run" class="primary">Segment</button>
+          <div id="progress" class="progress" hidden>
+            <progress id="bar" value="0" max="1"></progress>
+            <div class="progress-text small"><span id="phase"></span><span id="times" class="mono"></span></div>
+          </div>
+          <p id="status" class="small" role="status"></p>
+        </section>
       </form>
     </aside>
   </main>

@@ -19,7 +19,11 @@
 //   maxCrop         largest crop edge in voxels
 //   secondsPerTile  for the time estimate (one 256³ tile)
 //   pickLevel       chooses the resolution level from the image's levels (each has .nm)
+//   supportedNm     isotropic voxel sizes (nm) the model is meant for; any other voxel size at
+//                   the chosen level shows a warning in the Region step
 import { CELLMAP_CLASSES } from "./cellmap_classes.js";
+
+const SUPPORTED_NM = [1, 2, 4, 8];
 
 export const MODELS = [
   {
@@ -48,6 +52,7 @@ export const MODELS = [
     maxCrop: 512,
     secondsPerTile: 3,
     pickLevel: (levels) => levels.find((l) => Math.min(...l.nm) >= 1.8) ?? levels.at(-1),
+    supportedNm: SUPPORTED_NM,
   },
   {
     id: "affinity_vitl",
@@ -78,10 +83,16 @@ export const MODELS = [
     maxCrop: 256,
     secondsPerTile: 10, // 200 MB response per tile
     pickLevel: (levels) => closest(levels, 8),
+    supportedNm: SUPPORTED_NM,
   },
 ];
 
 export const getModel = (id) => MODELS.find((m) => m.id === id);
+
+/** True if a voxel size (nm per axis) is isotropic and one of the model's supported sizes (±2%). */
+export function voxelSizeSupported(model, nm) {
+  return model.supportedNm.some((s) => nm.every((v) => Math.abs(v - s) <= 0.02 * s));
+}
 
 function closest(levels, nm) {
   const err = (l) => Math.abs(Math.log(Math.cbrt(l.nm[0] * l.nm[1] * l.nm[2]) / nm));

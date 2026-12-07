@@ -86,7 +86,7 @@ concurrent users queue instead of running out of memory.
 In Fileglancer, an OME-Zarr image gets a **MIA AI@HHMI Model Hub** button next to the viewer
 buttons. The page it opens shows the image in Neuroglancer with a side panel:
 
-1. Pick a model. The ⓘ button explains it and links to its Hugging Face page.
+1. Pick a model. **About** describes it and links to its Hugging Face page.
 2. Place the yellow crop box: a size and **Move to view center**, or draw one in Neuroglancer.
 3. Name the layer and press **Segment**. A progress bar follows the tiles.
 
