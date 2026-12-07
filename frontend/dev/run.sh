@@ -16,6 +16,9 @@ engine=$(command -v docker || command -v podman)
 echo "Building the frontend image (the first build takes a few minutes)…"
 "$engine" build -q -f "$here/../Containerfile" -t mia-frontend:dev "$here/.." >/dev/null
 
+# A container left over from an earlier run (e.g. a closed terminal) would block the name and port.
+"$engine" rm -f mia-frontend-dev >/dev/null 2>&1 || true
+
 python3 "$here/fileglancer_mock.py" "$source" &
 mock=$!
 trap 'kill $mock 2>/dev/null; "$engine" rm -f mia-frontend-dev >/dev/null 2>&1' EXIT
