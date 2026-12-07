@@ -3,10 +3,11 @@
     python3 fileglancer_mock.py <OME-Zarr folder | https URL of one>
 
 Serves the image as the data link http://localhost:9000/files/KEY/<name>. Results are written like
-Fileglancer would: into <folder>/labels|predictions/, or into ./mia-dev-output/<name>/ for a URL or a
+Fileglancer would: into <folder>/labels|predictions/, or into ./mia-dev-output/<dataset>/<name>/ for a URL or a
 folder you can't write to (served on top of the image). Listens on 127.0.0.1 only; no login.
 MOCK_LOG=1 logs every request.
 """
+import hashlib
 import json
 import os
 import sys
@@ -21,7 +22,11 @@ NAME = os.path.basename(urlparse(SOURCE).path if REMOTE else os.path.abspath(SOU
 # Writes go into the image folder itself, or into an overlay folder served on top of it.
 OVERLAY = REMOTE or not os.access(SOURCE, os.W_OK)
 # Folder that holds <NAME>/ and receives writes (the "file share").
-SHARE = os.path.abspath("mia-dev-output") if OVERLAY else os.path.dirname(os.path.abspath(SOURCE))
+# One overlay folder per dataset (parent folder name + a hash of the full path), so datasets that
+# share a folder name (e.g. many crop-001.zarr) don't see each other's results.
+_PARENT = os.path.basename(os.path.dirname(urlparse(SOURCE).path if REMOTE else os.path.abspath(SOURCE))) or "data"
+_DATASET = f"{_PARENT}-{hashlib.sha1((SOURCE if REMOTE else os.path.abspath(SOURCE)).encode()).hexdigest()[:6]}"
+SHARE = os.path.abspath(os.path.join("mia-dev-output", _DATASET)) if OVERLAY else os.path.dirname(os.path.abspath(SOURCE))
 ORIGINS = os.environ.get("MIA_ORIGIN", "http://localhost:8080").split(",")
 PORT = int(os.environ.get("MOCK_PORT", "9000"))
 LOG_ALL = os.environ.get("MOCK_LOG") == "1"  # log every request

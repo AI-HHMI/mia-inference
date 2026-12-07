@@ -55,7 +55,9 @@ button.link:hover, button.link[aria-expanded="true"] { color: var(--fg); }
 .small { font-size: 12px; }
 .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
 .error { color: var(--error); }
+.plan { display: flex; flex-direction: column; gap: 4px; }
 .warn { color: var(--warn); border-left: 2px solid var(--warn); padding-left: 8px; }
+.plan .error { border-left: 2px solid var(--error); padding-left: 8px; }
 #cropsize { font-size: 12px; }
 .hint { color: var(--muted); font-size: 12px; }
 .hint summary { cursor: pointer; width: fit-content; }

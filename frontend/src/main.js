@@ -2,10 +2,11 @@
 // result as a new layer inside the opened OME-Zarr folder: labels/<name> for class labels,
 // predictions/<name> for multi-channel predictions such as affinities.
 import { Fileglancer } from "./fileglancer.js";
-import { getModel, MODELS, voxelSizeSupported } from "./models.js";
+import { getModel, MODELS } from "./models.js";
 import { listLayers, openImage, readLayerInfo, writeLayer } from "./omezarr.js";
-import { segment } from "./segment.js";
-import { affinityLayer, centeredBox, hasCrop, imageSource, labelLayer, loadNeuroglancer, readCrop } from "./viewer.js";
+import { planPreprocessing } from "./preprocess.js";
+import { makeTiles, segment } from "./segment.js";
+import { affinityLayer, centeredBox, hasCrop, imageSource, labelLayer, levelCenter, loadNeuroglancer, readCrop } from "./viewer.js";
 
 const $ = (id) => document.getElementById(id);
 const SIZES = [128, 256, 384, 512];
@@ -14,6 +15,7 @@ const GROUPS = ["labels", "predictions"];
 const dataUrl = new URLSearchParams(location.search).get("url")?.replace(/\/+$/, "");
 let img, ng, fg, folder, session = false, abort = null;
 const taken = new Set(); // layer names already in the dataset (labels/ and predictions/)
+const plans = new Map();   // model id → preprocessing plan for this dataset (see preprocess.js)
 let estimate = 0;      // expected seconds for the current crop, shown before the first tile is done
 
 main().catch((err) => {
@@ -57,13 +59,22 @@ async function main() {
   // Once the image has loaded (Neuroglancer then knows the dimensions), place a default crop, and
   // keep the crop text up to date. A failed read (e.g. a network hiccup while fetching the level's
   // metadata) is retried, since nothing else would trigger this again once the view is still.
-  let scheduled = false;
+  let scheduled = false, centered = false;
   const update = async () => {
     scheduled = false;
     try {
       const state = ng.get();
       if (!state.dimensions) return;
-      if (!hasCrop(state)) return await moveCrop();
+      if (!hasCrop(state)) {
+        if (!centered) {
+          // Start at the image's own centre. Neuroglancer's default is the centre of all layers'
+          // bounds, which other label images in the folder can move off the data.
+          await img.array(img.levels[0]);
+          ng.setPosition(levelCenter(state, img, img.levels[0]));
+          centered = true;
+        }
+        return await moveCrop();
+      }
       ng.pruneCrops();
       await showCrop();
     } catch (err) {
@@ -116,27 +127,32 @@ async function run(loggedIn, tritonUrl) {
       if (await writer.exists(`${group}/${name}`)) throw new Error(`A layer named “${name}” already exists. Pick another name.`);
     }
 
-    const level = await currentLevel();
-    const crop = readCrop(ng.get(), img, level);
+    const plan = await currentPlan();
+    if (plan.error) throw new Error(plan.error);
+    const grid = plan.grid;
+    const crop = readCrop(ng.get(), img, grid);
     if (!crop) throw new Error("No crop selected. Click “Move to view center” or draw a box.");
     const big = crop.stop.some((s, k) => s - crop.start[k] > model.maxCrop);
     if (big) throw new Error(`The crop is too large for this model (at most ${model.maxCrop} voxels per side).`);
 
     const result = await segment({
-      img, level, model, crop, tritonUrl, signal: abort.signal,
+      img, plan, model, crop, tritonUrl, signal: abort.signal,
       onProgress: (f, msg) => progress(0.9 * f, msg),
     });
     abort.signal.throwIfAborted();
     const group = model.kind === "affinities" ? "predictions" : "labels";
-    const mia = { model: model.id, modelName: model.name, created: new Date().toISOString(), level: level.path, crop };
-    await writeLayer(img, level, writer, {
+    const mia = {
+      model: model.id, modelName: model.name, created: new Date().toISOString(),
+      level: grid.source.path, voxelNm: grid.nm, resampled: grid.resampled, crop,
+    };
+    await writeLayer(img, grid, writer, {
       group, name, data: result.data, channels: result.channels, channelNames: model.channels,
       cropStart: crop.start, cropShape: crop.stop.map((s, k) => s - crop.start[k]),
       properties: result.properties, segmentNames: result.segmentNames, info: mia,
       onProgress: (f) => progress(0.9 + 0.1 * f, "Saving to Fileglancer"),
     });
 
-    const spatial = img.spatial.map((ax) => level.scale[ax]);
+    const spatial = img.spatial.map((ax) => grid.scale[ax]);
     ng.addLayer(group === "labels" ? labelLayer(img, name, { withNames: !!result.segmentNames }) : affinityLayer(img, name, spatial));
     taken.add(name);
     status(`Saved as ${group}/${name} in ${clock(elapsed())}. ${result.summary}.`);
@@ -149,31 +165,42 @@ async function run(loggedIn, tritonUrl) {
   }
 }
 
-async function currentLevel() {
-  const level = currentModel().pickLevel(img.levels);
-  await img.array(level);
-  return level;
+/** The current model's preprocessing plan for this dataset, worked out once per model. */
+function currentPlan() {
+  const model = currentModel();
+  if (!plans.has(model.id)) {
+    const plan = planPreprocessing(img, model);
+    plan.catch(() => plans.delete(model.id)); // e.g. a network error: try again next time
+    plans.set(model.id, plan);
+  }
+  return plans.get(model.id);
+}
+
+/** The grid crops are measured in: the plan's, or the finest level if the model can't run. */
+async function currentGrid() {
+  const plan = await currentPlan();
+  return plan.grid ?? img.levels[0];
 }
 
 async function moveCrop() {
   const state = ng?.get();
   if (!state?.dimensions) return;
-  const box = centeredBox(state, img, await currentLevel(), Number($("size").value));
+  const box = centeredBox(state, img, await currentGrid(), Number($("size").value));
   if (box) ng.setCrop(...box);
 }
 
 /** Crop size in physical units, then voxels, resolution, tiles and the time estimate. */
 async function showCrop() {
-  const level = await currentLevel();
+  showPlan(await currentPlan());
+  const level = await currentGrid();
   const crop = readCrop(ng.get(), img, level);
-  showVoxelWarning(level);
   if (!crop) {
     $("cropsize").textContent = "";
     $("cropinfo").textContent = "No crop yet.";
     return;
   }
   const size = crop.stop.map((s, k) => s - crop.start[k]);
-  const tiles = size.reduce((n, s) => n * Math.ceil(s / 192), 1);
+  const tiles = makeTiles(crop, level.shape3, currentModel().tiling).length;
   const { maxCrop: max, secondsPerTile } = currentModel();
   const tooBig = size.some((s) => s > max);
   estimate = tiles * secondsPerTile;
@@ -187,16 +214,16 @@ async function showCrop() {
   $("cropinfo").className = tooBig ? "error small" : "muted small";
 }
 
-/** Warn when the model would run at a voxel size it isn't meant for (see supportedNm in models.js). */
-function showVoxelWarning(level) {
-  const model = currentModel();
-  const ok = voxelSizeSupported(model, level.nm);
-  $("voxelwarn").hidden = ok;
-  if (!ok) {
-    const nm = level.nm.map((v) => +v.toFixed(2)).join(" × ");
-    const sizes = model.supportedNm.join(", ").replace(/, (\d+)$/, " or $1");
-    $("voxelwarn").textContent = `This dataset runs at ${nm} nm. ${model.name} expects ${sizes} nm isotropic voxels, so results may be poor.`;
-  }
+/** What preprocessing will do: notes, warnings, or why the model can't run (disables Segment). */
+function showPlan(plan) {
+  const lines = [
+    ...plan.notes.map((t) => el("p", { className: "muted", textContent: t })),
+    ...plan.warnings.map((t) => el("p", { className: "warn", textContent: t })),
+    ...(plan.error ? [el("p", { className: "error", textContent: plan.error })] : []),
+  ];
+  $("plan").replaceChildren(...lines);
+  $("plan").hidden = lines.length === 0;
+  if (!abort) $("run").disabled = !!plan.error;
 }
 
 /** "2.05 × 2.05 × 2.05 µm" (or nm for small crops), in array axis order. */

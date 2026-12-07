@@ -90,9 +90,35 @@ buttons. The page it opens shows the image in Neuroglancer with a side panel:
 2. Place the yellow crop box: a size and **Move to view center**, or draw one in Neuroglancer.
 3. Name the layer and press **Segment**. A progress bar follows the tiles.
 
-The crop is cut into overlapping 256³ tiles at the model's resolution, run on Triton, stitched, and
-saved in the opened folder (see [Models](#models)). The new layer appears in Neuroglancer, and
-again whenever the dataset is reopened.
+The crop is preprocessed for the chosen model, cut into overlapping 256³ tiles, run on Triton,
+stitched, and saved in the opened folder (see [Models](#models)). The new layer appears in
+Neuroglancer, and again whenever the dataset is reopened.
+
+**Preprocessing per model**: each model's `input` section in `frontend/src/models.js` says what it
+expects; `frontend/src/preprocess.js` turns that into a plan for the dataset (shown in the Region
+step) and applies it to every tile, always in the order channel → resolution → intensity → invert.
+
+```js
+input: {
+  channel: 0,
+  resolution: { voxelNm: [8], otherwise: "resample", maxAnisotropy: 3 },
+  intensity: { uint8: { divide: 255 }, default: { percentiles: [0.1, 99.9] } },
+}
+```
+
+- `resolution`: a level with one of the `voxelNm` sizes (isotropic, ±2%) is used as is; otherwise
+  the data is resampled to the closest size (`"resample"`), the closest level is used with a
+  warning (`"nearest-level"`), or the model refuses (`"refuse"`). Data more anisotropic than
+  `maxAnisotropy` is refused. Results are saved on the grid the model ran on.
+- `intensity`: by data type, with `"default"` for the rest: `{ divide: n }`, `{ range: [min, max] }`
+  or `{ percentiles: [p0, p1] }` (from a coarse level of the dataset). New methods go in
+  `INTENSITY_METHODS` in `preprocess.js`.
+
+**Tiling per model**: `tiling: { size, stride, blend }` in `models.js`. Windows are always `size`
+voxels (256, the models' native input) and move inward at the dataset's edges. With
+`blend: "linear"` (affinities) overlapping windows are averaged with weights that rise linearly
+from each window's faces to its centre, as on the model cards; with `"none"` (class labels, which
+can't be averaged) each window keeps only its central `stride`³ core.
 
 Everything runs in the browser; the container only serves static files and forwards inference
 requests. The page reads the image through its Fileglancer data link and saves results through
@@ -107,7 +133,7 @@ frontend/dev/run.sh /path/to/image.zarr http://<triton-host>:8000
 frontend/dev/run.sh https://janelia-cosem-datasets.s3.amazonaws.com/jrc_hela-2/jrc_hela-2.zarr/recon-1/em/fibsem-uint8 http://<triton-host>:8000
 ```
 
-Results go into the image folder, or into `./mia-dev-output/` for a URL or a folder you can't write
+Results go into the image folder, or into `./mia-dev-output/<dataset>/` for a URL or a folder you can't write
 to. On a remote machine, forward ports 8080 and 9000 first (VS Code's Ports tab, or
 `ssh -L 8080:localhost:8080 -L 9000:localhost:9000 <host>`).
 

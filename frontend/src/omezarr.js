@@ -46,11 +46,11 @@ export async function openImage(url) {
 
   const root = zarr.root(new zarr.FetchStore(url));
   const open = zarrVersion === 3 ? zarr.open.v3 : zarr.open.v2;
-  const omeroWindow = ome.omero?.channels?.[0]?.window;
+  const channelAxis = axes.findIndex((a) => a.type === "channel" || (!a.type && a.name === "c"));
 
   return {
     url, zarrVersion, omeVersion: ome.version ?? ms.version ?? (zarrVersion === 3 ? "0.5" : "0.4"),
-    name: ms.name || url.split("/").pop(), axes, spatial, levels, unitNm,
+    name: ms.name || url.split("/").pop(), axes, spatial, channelAxis, levels, unitNm,
     /** Open a level's array; adds `.shape3` (spatial shape) to the level. */
     async array(level) {
       if (!level.arr) {
@@ -59,14 +59,16 @@ export async function openImage(url) {
       }
       return level.arr;
     },
-    /** Read [start, stop) of the spatial axes (array order) as float32 in [0, 1], C order. */
-    async read(level, start, stop) {
+    /**
+     * Read raw values of [start, stop) of the spatial axes (array order), from `channel` of the
+     * channel axis (if any) and the first index of any other axis: zarrita's { data, shape, stride }.
+     */
+    async read(level, start, stop, channel = 0) {
       const arr = await this.array(level);
       let k = 0;
       const sel = axes.map((_, i) =>
-        spatial.includes(i) ? zarr.slice(start[k], stop[k++]) : 0);
-      const chunk = await zarr.get(arr, sel);
-      return { ...chunk, norm: normalizer(arr.dtype, omeroWindow) };
+        spatial.includes(i) ? zarr.slice(start[k], stop[k++]) : i === channelAxis ? channel : 0);
+      return zarr.get(arr, sel);
     },
   };
 }
@@ -210,14 +212,6 @@ function transforms(list, n) {
     if (t.type === "translation" && t.translation) translation = t.translation;
   }
   return [scale, translation];
-}
-
-/** Map raw intensities to [0, 1]: 8-bit / 255 (as in training), else the OMERO window or dtype range. */
-function normalizer(dtype, window) {
-  if (dtype === "uint8") return { offset: 0, scale: 1 / 255 };
-  if (window && window.end > window.start) return { offset: window.start, scale: 1 / (window.end - window.start) };
-  const max = { uint16: 65535, int16: 32767, int8: 127, uint32: 4294967295 }[dtype];
-  return max ? { offset: 0, scale: 1 / max } : { offset: 0, scale: 1 }; // floats: assume [0, 1]
 }
 
 /** The part of the crop inside chunk `idx` (all channels), as a full chunk-sized buffer; null if all zero. */

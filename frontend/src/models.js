@@ -17,13 +17,35 @@
 //   classes         (semantic) label value → [name, description], used for segment names
 //   channels        (affinities) one name per output channel, in output order
 //   maxCrop         largest crop edge in voxels
-//   secondsPerTile  for the time estimate (one 256³ tile)
-//   pickLevel       chooses the resolution level from the image's levels (each has .nm)
-//   supportedNm     isotropic voxel sizes (nm) the model is meant for; any other voxel size at
-//                   the chosen level shows a warning in the Region step
+//   secondsPerTile  for the time estimate (one window)
+//   tiling          how a crop is cut into model inputs (carried out by segment.js):
+//     size            window edge in voxels, the model's native input size; windows are always
+//                     this size (smaller only if the dataset is)
+//     stride          distance between windows; size − stride is the overlap
+//     blend           "none":   each window contributes only its central stride³ core, so every
+//                               kept voxel has (size − stride)/2 voxels of context on each side
+//                     "linear": overlapping windows are averaged with weights that rise linearly
+//                               from each window's faces to its centre (as on the model cards);
+//                               needs probabilities, so only for kind "affinities"
+//   input           how to preprocess a dataset for this model (carried out by preprocess.js):
+//     channel         which channel to read, if the image has a channel axis (default 0)
+//     resolution      voxelNm:       isotropic voxel sizes (nm) the model runs at, in order of
+//                                    preference; the first one a level of the dataset has is used
+//                     tolerance:     how close a level must be on every axis (default 0.02 = ±2%)
+//                     otherwise:     no such level: "resample" to the closest size (default),
+//                                    "nearest-level" (run on the closest level, with a warning),
+//                                    or "refuse"
+//                     maxAnisotropy: refuse data whose voxels are more than this many times
+//                                    longer along one axis (default 3)
+//     intensity       how raw values become [0, 1], by data type ("uint8", "uint16", "float32",
+//                     …; "default" for the rest): { divide: n }, { range: [min, max] } or
+//                     { percentiles: [p0, p1] } (the dataset's own; see INTENSITY_METHODS)
+//     invert          true to flip intensities (1 − value) after scaling
 import { CELLMAP_CLASSES } from "./cellmap_classes.js";
 
-const SUPPORTED_NM = [1, 2, 4, 8];
+// As in training (model cards): 8-bit data / 255; 16-bit and float data clamped to the volume's
+// 0.1st and 99.9th percentiles, then rescaled to [0, 1].
+const MODEL_CARD_INTENSITY = { uint8: { divide: 255 }, default: { percentiles: [0.1, 99.9] } };
 
 export const MODELS = [
   {
@@ -40,8 +62,8 @@ export const MODELS = [
     ],
     details: {
       Output: "One CellMap class per voxel; class names show in Neuroglancer",
-      "Voxel size": "The data's own, 2–8 nm (uses the finest level of at least 2 nm)",
-      Input: "One channel; 8-bit data divided by 255",
+      "Voxel size": "2, 4 or 8 nm isotropic; other data is resampled to the closest",
+      Input: "One channel; 8-bit / 255, other types scaled to their 0.1–99.9th percentile",
       Architecture: "DINOv3 ViT-L, 8³ patches (303 M) + UNETR decoder",
     },
     huggingface: "ai-hhmi/lmd-vitl-p8-cellmap-lvd",
@@ -51,8 +73,14 @@ export const MODELS = [
     classes: CELLMAP_CLASSES,
     maxCrop: 512,
     secondsPerTile: 3,
-    pickLevel: (levels) => levels.find((l) => Math.min(...l.nm) >= 1.8) ?? levels.at(-1),
-    supportedNm: SUPPORTED_NM,
+    // Class IDs can't be averaged: keep each window's central 128³ (64 voxels of context per
+    // side). True blending needs the server to return class probabilities.
+    tiling: { size: 256, stride: 128, blend: "none" },
+    input: {
+      channel: 0,
+      resolution: { voxelNm: [2, 4, 8], otherwise: "resample", maxAnisotropy: 3 },
+      intensity: MODEL_CARD_INTENSITY,
+    },
   },
   {
     id: "affinity_vitl",
@@ -71,8 +99,8 @@ export const MODELS = [
     ],
     details: {
       Output: "6 affinity channels (0–255); x, y, z at 1 voxel shown as RGB",
-      "Voxel size": "8 nm isotropic (uses the closest level)",
-      Input: "One channel; 8-bit data divided by 255",
+      "Voxel size": "8 nm isotropic; other data is resampled",
+      Input: "One channel; 8-bit / 255, other types scaled to their 0.1–99.9th percentile",
       Architecture: "DINOv3 ViT-L, 8³ patches (303 M) + UNETR decoder",
     },
     huggingface: "ai-hhmi/lmd-vitl-p8-affinity-lvd",
@@ -81,20 +109,14 @@ export const MODELS = [
     kind: "affinities",
     channels: ["x+1", "y+1", "z+1", "x+10", "y+10", "z+10"], // offsets in voxels
     maxCrop: 256,
-    secondsPerTile: 10, // 200 MB response per tile
-    pickLevel: (levels) => closest(levels, 8),
-    supportedNm: SUPPORTED_NM,
+    secondsPerTile: 10, // 200 MB response per window
+    tiling: { size: 256, stride: 128, blend: "linear" },
+    input: {
+      channel: 0,
+      resolution: { voxelNm: [8], otherwise: "resample", maxAnisotropy: 3 },
+      intensity: MODEL_CARD_INTENSITY,
+    },
   },
 ];
 
 export const getModel = (id) => MODELS.find((m) => m.id === id);
-
-/** True if a voxel size (nm per axis) is isotropic and one of the model's supported sizes (±2%). */
-export function voxelSizeSupported(model, nm) {
-  return model.supportedNm.some((s) => nm.every((v) => Math.abs(v - s) <= 0.02 * s));
-}
-
-function closest(levels, nm) {
-  const err = (l) => Math.abs(Math.log(Math.cbrt(l.nm[0] * l.nm[1] * l.nm[2]) / nm));
-  return levels.reduce((best, l) => (err(l) < err(best) ? l : best));
-}

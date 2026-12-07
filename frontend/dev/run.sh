@@ -4,7 +4,8 @@
 #   frontend/dev/run.sh <OME-Zarr folder | https URL of one> [TRITON_URL]
 #
 # TRITON_URL defaults to http://localhost:8000. Results are saved into <folder>/labels/
-# (or ./mia-dev-output/ for a URL). Open the printed link; Ctrl+C stops everything.
+# (or ./mia-dev-output/<dataset>/ for a URL or a read-only folder). Open the printed link;
+# Ctrl+C stops everything.
 set -euo pipefail
 
 source=${1:?usage: frontend/dev/run.sh <OME-Zarr folder or URL> [TRITON_URL]}
