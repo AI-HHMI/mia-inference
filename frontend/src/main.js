@@ -51,6 +51,7 @@ async function main() {
   updateSizes();
   $("size").value = "256";
   $("name").value = nextName();
+  showDest();
   $("panel").hidden = false;
 
   ng = await loadNeuroglancer($("ng"));
@@ -91,7 +92,8 @@ async function main() {
     setTimeout(update, 150);
   });
 
-  $("model").onchange = () => { updateSizes(); showModelInfo(); $("name").value = nextName(); update(); };
+  $("model").onchange = () => { updateSizes(); showModelInfo(); $("name").value = nextName(); showDest(); update(); };
+  $("name").oninput = showDest;
   $("info").onclick = () => toggleModelInfo();
   const recenter = () => moveCrop().catch((err) => status(`Couldn't move the crop: ${err.message}`, true));
   $("size").onchange = recenter;
@@ -140,7 +142,7 @@ async function run(loggedIn, tritonUrl) {
       onProgress: (f, msg) => progress(0.9 * f, msg),
     });
     abort.signal.throwIfAborted();
-    const group = model.kind === "affinities" ? "predictions" : "labels";
+    const group = groupFor(model);
     const mia = {
       model: model.id, modelName: model.name, created: new Date().toISOString(),
       level: grid.source.path, voxelNm: grid.nm, resampled: grid.resampled, crop,
@@ -157,6 +159,7 @@ async function run(loggedIn, tritonUrl) {
     taken.add(name);
     status(`Saved as ${group}/${name} in ${clock(elapsed())}. ${result.summary}.`);
     $("name").value = nextName();
+    showDest();
   } catch (err) {
     status(abort.signal.aborted ? "Cancelled." : err.message, !abort.signal.aborted);
   } finally {
@@ -239,6 +242,18 @@ function updateSizes() {
   $("size").replaceChildren(...SIZES.filter((s) => s <= max).map((s) => new Option(`${s}³`, s)));
   $("size").value = String(Math.min(keep, max));
 }
+
+/** Where the result goes: labels/ for class labels, predictions/ for multi-channel output. */
+const groupFor = (model) => (model.kind === "affinities" ? "predictions" : "labels");
+
+/** "Saves to crop-001.zarr/labels/organelles_1", kept in step with the model and the name. */
+function showDest() {
+  const path = `${groupFor(currentModel())}/${$("name").value.trim() || "…"}`;
+  $("dest").replaceChildren("Saves to ", el("span", { className: "mono", textContent: `${folderName()}/${path}` }));
+  $("dest").title = `${dataUrl}/${path}`;
+}
+
+const folderName = () => decodeURIComponent(new URL(dataUrl).pathname.split("/").pop());
 
 function nextName() {
   const base = currentModel().layerPrefix;

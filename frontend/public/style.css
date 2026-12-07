@@ -80,3 +80,8 @@ progress::-webkit-progress-value { background: var(--fg); transition: width 0.3s
 progress::-moz-progress-bar { background: var(--fg); }
 .progress-text { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); }
 #times { white-space: nowrap; font-size: 11px; }
+.dest .mono { display: block; font-size: 11px; color: var(--fg); overflow-wrap: anywhere; }
+
+/* Footer, pinned to the bottom of the panel */
+footer { margin-top: auto; padding: 12px 16px; border-top: 1px solid var(--line); }
+footer a { color: var(--fg); text-underline-offset: 2px; white-space: nowrap; }
