@@ -33,7 +33,7 @@ input, select, button {
   border: 1px solid var(--line); border-radius: 2px; padding: 6px 8px;
 }
 input::placeholder { color: var(--muted); }
-input:focus, select:focus, button:focus-visible, summary:focus-visible { outline: 1px solid var(--fg); outline-offset: 0; }
+input:focus, select:focus, button:focus-visible { outline: 1px solid var(--fg); outline-offset: 0; }
 button { cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--line-strong); }
 button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); font-weight: 600; }
@@ -58,11 +58,6 @@ button.link:hover, button.link[aria-expanded="true"] { color: var(--fg); }
 .plan { display: flex; flex-direction: column; gap: 4px; }
 .warn { color: var(--warn); border-left: 2px solid var(--warn); padding-left: 8px; }
 .plan .error { border-left: 2px solid var(--error); padding-left: 8px; }
-#cropsize { font-size: 12px; }
-.hint { color: var(--muted); font-size: 12px; }
-.hint summary { cursor: pointer; width: fit-content; }
-.hint summary:hover { color: var(--fg); }
-.hint[open] summary { margin-bottom: 4px; }
 
 /* Model description */
 .about { border-left: 1px solid var(--line-strong); padding-left: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }

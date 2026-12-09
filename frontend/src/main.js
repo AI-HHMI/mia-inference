@@ -84,7 +84,6 @@ async function main() {
       ng.pruneCrops();
       await showCrop();
     } catch (err) {
-      $("cropsize").textContent = "";
       $("cropinfo").textContent = `Couldn't read the image (${err.message}). Retrying…`;
       $("cropinfo").className = "error small";
       scheduled = true;
@@ -304,13 +303,12 @@ async function moveCrop() {
   if (box) ng.setCrop(...box);
 }
 
-/** Crop size in physical units, then voxels, resolution, tiles and the time estimate. */
+/** Crop size in voxels, resolution, tiles and the time estimate. */
 async function showCrop() {
   showPlan(await currentPlan());
   const level = await currentGrid();
   const crop = readCrop(ng.get(), img, level);
   if (!crop) {
-    $("cropsize").textContent = "";
     $("cropinfo").textContent = "No crop yet.";
     return;
   }
@@ -322,7 +320,6 @@ async function showCrop() {
   const eta = estimate < 90 ? `${Math.max(5, Math.round(estimate / 5) * 5)} s` : `${Math.round(estimate / 60)} min`;
   const same = (xs) => xs.every((x) => x === xs[0]);
   const nm = level.nm.map((v) => +v.toFixed(1));
-  $("cropsize").textContent = physical(size.map((s, k) => s * level.nm[k]));
   $("cropinfo").textContent =
     `${same(size) ? `${size[0]}³` : size.join(" × ")} voxels at ${same(nm) ? nm[0] : nm.join(" × ")} nm · ` +
     `${tiles} tile${tiles > 1 ? "s" : ""}, about ${eta}` + (tooBig ? ` · too large, max ${max}³` : "");
@@ -339,13 +336,6 @@ function showPlan(plan) {
   $("plan").replaceChildren(...lines);
   $("plan").hidden = lines.length === 0;
   if (!abort) $("run").disabled = !!plan.error;
-}
-
-/** "2.05 × 2.05 × 2.05 µm" (or nm for small crops), in array axis order. */
-function physical(sizesNm) {
-  const um = Math.max(...sizesNm) >= 1000;
-  const fmt = (nm) => (um ? (nm / 1000).toFixed(nm < 10000 ? 2 : 1) : String(Math.round(nm)));
-  return `${sizesNm.map(fmt).join(" × ")} ${um ? "µm" : "nm"}`;
 }
 
 function updateSizes() {
