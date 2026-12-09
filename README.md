@@ -1,32 +1,25 @@
 # mia-inference
 
-Serve the MIA AI@HHMI foundation models, and run them on your own data from
-[Fileglancer](https://fileglancer-docs.janelia.org/):
+Serve the MIA AI@HHMI foundation models, and run them on your own data:
 
 - **Triton server** (`Containerfile`, `model_repository/`): runs the models on a GPU.
-- **MIA Model Hub** (`frontend/`): a web app that opens a dataset from its Fileglancer data link,
-  shows it in Neuroglancer, runs a model on a crop you pick, shows the result as a new layer, and
-  saves it on request: into the dataset's folder or any other folder you can write to.
+- **MIA Model Hub** (`frontend/`): a web app for model inference.
 
-```text
-Fileglancer data link ──▶ MIA Model Hub (browser) ── /v2/models/* ──▶ Triton (GPU)
-          ▲                       │
-          └── saved as the user ◀─┘  (Fileglancer API, user's own session)
-```
+**Example:** [hemibrain ellipsoid body crop in the MIA Model Hub](https://mia-hub.int.janelia.org/?url=https%3A%2F%2Ffileglancer.int.janelia.org%2Ffiles%2Fye_EW4Ol-pQvOtH8%2Fgroups%2Fmiaai%2Fmiaai%2Flmd-v0.0.1%2Fdata%2Fem-drosophila-flyem-hemibrain%2Fcrop-001_EllipsoidBody_x24000_y23000_z17000.zarr%2Fraw)
+(Janelia network).
 
-A shared server runs at `http://mia-hub.int.janelia.org:8000`.
+A shared server runs at `https://mia-hub.int.janelia.org/`.
 
 ## Models
 
-| Triton model | Weights | Voxel size | Output |
+| Model | Weights | Voxel size | Predicts |
 |---|---|---|---|
-| `cellmap_vitl` | [lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | 2, 4 or 8 nm | `labels` uint8 (B, X, Y, Z): CellMap class IDs 0–74. On request, `top_classes` / `top_probs` uint8 (B, 3, X, Y, Z): the 3 likeliest classes and their probabilities × 255 |
-| `affinity_vitl` | [lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | 8 nm | `affinities` fp16 (B, 6, X, Y, Z), offsets (1,0,0) (0,1,0) (0,0,1) (10,0,0) (0,10,0) (0,0,10) |
+| `cellmap_vitl` | [lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | 2, 4 or 8 nm | 75 CellMap organelle classes |
+| `affinity_vitl` | [lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | 8 nm | neuron affinities (6 channels) |
 
-Input: `image` fp32 (B, 1, X, Y, Z), intensities in [0, 1], X, Y, Z multiples of 8. Axes are
-(x, y, z), so OME-Zarr arrays stored (z, y, x) need `transpose(2, 1, 0)`. Python clients:
-`pip install .`, then `python examples/cellmap.py` or `examples/affinity.py` (shared server by
-default; `--url` for another).
+Both take one fp32 channel in [0, 1], axes (x, y, z), sides a multiple of 8. Tensor details are in
+each model's `config.pbtxt`. Python examples: `pip install .`, then `python examples/cellmap.py`
+or `examples/affinity.py`.
 
 ## Triton server
 
@@ -50,19 +43,7 @@ python examples/cellmap.py --url localhost:8000                    # random inpu
 
 ## MIA Model Hub
 
-Open the Model Hub with `?url=<data link>`, or paste a Fileglancer data link into it. Pick a
-model, place the crop box (or draw one in Neuroglancer), name the layer and press **Segment**.
-The crop is preprocessed for the model, cut into overlapping 256³ tiles, run on Triton and
-blended, and the result appears as a layer right away. It is held in the browser (Cache Storage,
-served by a service worker, so the page needs HTTPS or localhost) until you press **Save** under
-Results. By default Save writes `labels/<name>` (classes) or `predictions/<name>` (affinities)
-into the dataset. Any other path becomes a standalone OME-Zarr that lines up with the dataset.
-Everything runs in the browser: the page reads through the Fileglancer data link and writes through Fileglancer's
-[API](https://github.com/JaneliaSciComp/fileglancer/blob/main/docs/ProgrammaticAPI.md) as the
-logged-in user. The container only serves the page and forwards inference requests.
-
-Each model's name, description, preprocessing (resolution, intensity) and tiling are set in
-[`frontend/src/models.js`](frontend/src/models.js), whose fields are documented at the top.
+Try it at https://mia-hub.int.janelia.org/. 
 
 **Try it locally** against a stand-in for Fileglancer. Open the link the script prints; on a remote
 machine, forward ports 8080 and 9000 first.
@@ -72,28 +53,7 @@ frontend/dev/run.sh /path/to/image.zarr [TRITON_URL]   # default: the shared ser
 ```
 
 Results go into the folder, or into `./mia-dev-output/` for a read-only folder or a URL.
-
-**Deploy**: `kubectl apply -f k8s/frontend.yaml` serves it at `https://mia-hub.int.janelia.org`. It
-must use HTTPS on Fileglancer's domain, because saving uses Fileglancer's same-site session
-cookie. For saving to work, the Fileglancer admins must also add the Model Hub to Fileglancer's
-`config.yaml`:
-
-```yaml
-api_allowed_origins:
-  - https://mia-hub.int.janelia.org
 ```
-
-## Releases
-
-A version tag on `master` builds both images and pushes them to GHCR
-([release.yml](.github/workflows/release.yml)):
-
-```bash
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-This publishes `ghcr.io/ai-hhmi/mia-inference` and `ghcr.io/ai-hhmi/mia-inference-frontend` as
-`0.2.0`, `0.2` and `latest`. Pre-releases (`v0.2.0-rc1`) never become `latest`. Deploy a fixed version.
 
 ## Adding a model
 
