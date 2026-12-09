@@ -109,8 +109,13 @@ async function check(res) {
   try { const body = await res.json(); detail = body.detail ?? body.error ?? detail; } catch { /* not JSON */ }
   if (res.status === 401) throw new Error("Please log in to Fileglancer and try again.");
   if (res.status === 403) {
-    throw new Error(`Fileglancer refused the request (${detail}). Either you can't write to this folder, ` +
-      `or ${window.location.origin} is missing from Fileglancer's api_allowed_origins.`);
+    const denied = String(detail).match(/Permission denied: '([^']+)'/);
+    if (denied) {
+      throw new Error(`You don't have write permission for ${denied[1]}. Ask the folder's owner to make it ` +
+        "group-writable, or open a copy of the image that lives in a folder you own.");
+    }
+    throw new Error(`Fileglancer refused the request (${detail}). Is ${window.location.origin} ` +
+      "in Fileglancer's api_allowed_origins?");
   }
   throw new Error(`Fileglancer error ${res.status}: ${detail}`);
 }
