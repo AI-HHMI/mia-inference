@@ -5,10 +5,7 @@ Serve the MIA AI@HHMI foundation models, and run them on your own data:
 - **Triton server** (`Containerfile`, `model_repository/`): runs the models on a GPU.
 - **MIA Model Hub** (`frontend/`): a web app for model inference.
 
-**Example:** [hemibrain ellipsoid body crop in the MIA Model Hub](https://mia-hub.int.janelia.org/?url=https%3A%2F%2Ffileglancer.int.janelia.org%2Ffiles%2Fye_EW4Ol-pQvOtH8%2Fgroups%2Fmiaai%2Fmiaai%2Flmd-v0.0.1%2Fdata%2Fem-drosophila-flyem-hemibrain%2Fcrop-001_EllipsoidBody_x24000_y23000_z17000.zarr%2Fraw)
-(Janelia network).
-
-A shared server runs at `https://mia-hub.int.janelia.org/`.
+**Example:** [FlyEM Hemibrain](https://mia-hub.int.janelia.org/?url=https%3A%2F%2Ffileglancer.int.janelia.org%2Ffiles%2Fye_EW4Ol-pQvOtH8%2Fgroups%2Fmiaai%2Fmiaai%2Flmd-v0.0.1%2Fdata%2Fem-drosophila-flyem-hemibrain%2Fcrop-001_EllipsoidBody_x24000_y23000_z17000.zarr%2Fraw).
 
 ## Models
 
@@ -18,8 +15,7 @@ A shared server runs at `https://mia-hub.int.janelia.org/`.
 | `affinity_vitl` | [lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | 8 nm | neuron affinities (6 channels) |
 
 Both take one fp32 channel in [0, 1], axes (x, y, z), sides a multiple of 8. Tensor details are in
-each model's `config.pbtxt`. Python examples: `pip install .`, then `python examples/cellmap.py`
-or `examples/affinity.py`.
+each model's `config.pbtxt`.
 
 ## Triton server
 
