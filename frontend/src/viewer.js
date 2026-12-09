@@ -62,8 +62,10 @@ function handle(viewer, win) {
     setCrop(pointA, pointB) {
       const src = cropSource();
       if (!src) {
+        // No crop layer yet, or one that hasn't finished loading: (re)create it, never a second one.
         const state = viewer.state.toJSON();
-        restore({ ...state, layers: [...(state.layers ?? []), cropLayer(state.dimensions, pointA, pointB)] });
+        const others = (state.layers ?? []).filter((l) => l.name !== CROP_LAYER);
+        restore({ ...state, layers: [...others, cropLayer(state.dimensions, pointA, pointB)] });
         return;
       }
       const box = { type: BOX, id: CROP_ID, pointA: Float32Array.from(pointA), pointB: Float32Array.from(pointB), description: "", relatedSegments: [], properties: [] };
@@ -132,12 +134,17 @@ function cropLayer(dimensions, pointA, pointB) {
   };
 }
 
-/** Neuroglancer source URL for the image and for one of its label images. */
+/** Neuroglancer source URL for the image. */
 export function imageSource(img) {
   return `zarr${img.zarrVersion}://${img.url}/`;
 }
-export function labelLayer(img, name, { withNames = false, visible = true } = {}) {
-  const base = `${img.url}/labels/${encodeURIComponent(name)}`;
+
+/** Where a layer's OME-Zarr lives: by default <image>/<group>/<name>. */
+const layerUrl = (img, group, name, url) => url ?? `${img.url}/${group}/${encodeURIComponent(name)}`;
+
+/** Segmentation layer for labels/<name>, or for the label image at `url`. */
+export function labelLayer(img, name, { url, withNames = false, visible = true } = {}) {
+  const base = layerUrl(img, "labels", name, url);
   const source = [`zarr${img.zarrVersion}://${base}/`];
   if (withNames) source.push(`precomputed://${base}/segment_properties`);
   return { type: "segmentation", name, source, visible };
@@ -149,17 +156,17 @@ const AFFINITY_SHADER = `void main() {
 }`;
 
 /**
- * Image layer for predictions/<name> (channel axis first). The channel axis is renamed to "c^",
+ * Image layer for predictions/<name>, or the prediction image at `url` (channel axis first). The channel axis is renamed to "c^",
  * Neuroglancer's channel dimension, so the shader can read several channels per voxel; that
  * transform must list every axis, hence `scale` (the layer's spatial voxel size, axis units).
  */
-export function affinityLayer(img, name, scale, { visible = true } = {}) {
+export function affinityLayer(img, name, scale, { url: at, visible = true } = {}) {
   const outputDimensions = { "c^": [1, ""] };
   img.spatial.forEach((ax, k) => {
     const { name: axis, unit } = img.axes[ax];
     outputDimensions[axis] = UNIT_M[unit] ? [scale[k] * UNIT_M[unit], "m"] : [scale[k], ""];
   });
-  const url = `zarr${img.zarrVersion}://${img.url}/predictions/${encodeURIComponent(name)}/`;
+  const url = `zarr${img.zarrVersion}://${layerUrl(img, "predictions", name, at)}/`;
   return { type: "image", name, source: { url, transform: { outputDimensions } }, shader: AFFINITY_SHADER, opacity: 1, visible };
 }
 

@@ -5,8 +5,8 @@ Serve the MIA AI@HHMI foundation models, and run them on your own data from
 
 - **Triton server** (`Containerfile`, `model_repository/`): runs the models on a GPU.
 - **MIA Model Hub** (`frontend/`): a web app that opens a dataset from its Fileglancer data link,
-  shows it in Neuroglancer, runs a model on a crop you pick, and saves the result as a new layer in
-  the dataset's folder.
+  shows it in Neuroglancer, runs a model on a crop you pick, shows the result as a new layer, and
+  saves it on request: into the dataset's folder or any other folder you can write to.
 
 ```text
 Fileglancer data link ──▶ MIA Model Hub (browser) ── /v2/models/* ──▶ Triton (GPU)
@@ -52,9 +52,12 @@ python examples/cellmap.py --url localhost:8000                    # random inpu
 
 Open the Model Hub with `?url=<data link>`, or paste a Fileglancer data link into it. Pick a
 model, place the crop box (or draw one in Neuroglancer), name the layer and press **Segment**.
-The crop is preprocessed for the model, cut into overlapping 256³ tiles, run on Triton, blended,
-and saved as `labels/<name>` (classes) or `predictions/<name>` (affinities). Everything runs in the
-browser: the page reads through the Fileglancer data link and writes through Fileglancer's
+The crop is preprocessed for the model, cut into overlapping 256³ tiles, run on Triton and
+blended, and the result appears as a layer right away. It is held in the browser (Cache Storage,
+served by a service worker, so the page needs HTTPS or localhost) until you press **Save** under
+Results. By default Save writes `labels/<name>` (classes) or `predictions/<name>` (affinities)
+into the dataset. Any other path becomes a standalone OME-Zarr that lines up with the dataset.
+Everything runs in the browser: the page reads through the Fileglancer data link and writes through Fileglancer's
 [API](https://github.com/JaneliaSciComp/fileglancer/blob/main/docs/ProgrammaticAPI.md) as the
 logged-in user. The container only serves the page and forwards inference requests.
 

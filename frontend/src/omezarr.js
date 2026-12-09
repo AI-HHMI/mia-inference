@@ -92,9 +92,11 @@ export async function listLayers(img, writer, group) {
  *                        only as large as the crop and placed by its translation, so nothing is
  *                        drawn outside it (0 would be black, not transparent)
  * `info` (e.g. model and date) is stored as the layer group's "mia" attribute.
+ * With `standalone`, the layer is written at the writer's root instead, as an OME-Zarr of its own
+ * that still lines up with the image (same physical coordinates), and no group is updated.
  */
 export async function writeLayer(img, level, writer, {
-  group, name, data, channels = 1, channelNames, cropStart, cropShape, properties, segmentNames, info, onProgress,
+  group, name, standalone = false, data, channels = 1, channelNames, cropStart, cropShape, properties, segmentNames, info, onProgress,
 }) {
   const v3 = img.zarrVersion === 3;
   const withC = channels > 1;
@@ -105,9 +107,10 @@ export async function writeLayer(img, level, writer, {
   const spatialChunks = extent.map((s) => Math.min(128, s));
   const shape = withC ? [channels, ...extent] : extent;
   const chunks = withC ? [channels, ...spatialChunks] : spatialChunks;
-  const dir = `${group}/${name}`;
+  const dir = standalone ? "" : `${group}/${name}`;
+  const at = (rel) => [dir, rel].filter(Boolean).join("/");
 
-  for (const d of [group, dir, `${dir}/0`]) await writer.mkdir(d);
+  for (const d of standalone ? ["", "0"] : [group, dir, at("0")]) await writer.mkdir(d);
 
   // Chunks: only those touching the crop; all-zero chunks are skipped (fill_value 0).
   const lo = start.map((s, k) => Math.floor(s / spatialChunks[k]));
@@ -120,7 +123,7 @@ export async function writeLayer(img, level, writer, {
   await pool(jobs, 6, async (idx) => {
     const buf = fillChunk(data, channels, start, cropShape, idx, spatialChunks);
     const key = (withC ? [0, ...idx] : idx).join(".");
-    if (buf) await writer.put(`${dir}/0/${key}`, await gzip(new Uint8Array(buf.buffer)));
+    if (buf) await writer.put(at(`0/${key}`), await gzip(new Uint8Array(buf.buffer)));
     onProgress?.(++done / jobs.length);
   });
 
@@ -140,13 +143,13 @@ export async function writeLayer(img, level, writer, {
     }],
   };
   const extra = group === "labels"
-    ? { "image-label": { ...(v3 ? {} : { version: img.omeVersion }), source: { image: "../../" }, ...(properties ? { properties } : {}) } }
+    ? { "image-label": { ...(v3 ? {} : { version: img.omeVersion }), ...(standalone ? {} : { source: { image: "../../" } }), ...(properties ? { properties } : {}) } }
     : { omero: { channels: (channelNames ?? []).map((label, i) => ({
         label, active: i < 3, color: ["FF0000", "00FF00", "0000FF"][i % 3],
         window: { start: 0, end: 255, min: 0, max: 255 },
       })) } };
   if (v3) {
-    await writer.put(`${dir}/0/zarr.json`, json({
+    await writer.put(at("0/zarr.json"), json({
       zarr_format: 3, node_type: "array", shape, data_type: "uint8",
       chunk_grid: { name: "regular", configuration: { chunk_shape: chunks } },
       chunk_key_encoding: { name: "v2", configuration: { separator: "." } },
@@ -154,31 +157,32 @@ export async function writeLayer(img, level, writer, {
       codecs: [{ name: "bytes", configuration: { endian: "little" } }, { name: "gzip", configuration: { level: 5 } }],
       dimension_names: axes.map((a) => a.name),
     }));
-    await writer.put(`${dir}/zarr.json`, json({
+    await writer.put(at("zarr.json"), json({
       zarr_format: 3, node_type: "group",
       attributes: { ome: { version: img.omeVersion, multiscales: [multiscale], ...extra }, ...(info ? { mia: info } : {}) },
     }));
   } else {
-    await writer.put(`${dir}/0/.zarray`, json({
+    await writer.put(at("0/.zarray"), json({
       zarr_format: 2, shape, chunks, dtype: "|u1",
       compressor: { id: "gzip", level: 5 }, fill_value: 0, order: "C", filters: null,
       dimension_separator: ".",
     }));
-    await writer.put(`${dir}/.zgroup`, json({ zarr_format: 2 }));
-    await writer.put(`${dir}/.zattrs`, json({ multiscales: [multiscale], ...extra, ...(info ? { mia: info } : {}) }));
+    await writer.put(at(".zgroup"), json({ zarr_format: 2 }));
+    await writer.put(at(".zattrs"), json({ multiscales: [multiscale], ...extra, ...(info ? { mia: info } : {}) }));
   }
 
   // Segment names for Neuroglancer (precomputed segment-properties format).
   if (segmentNames) {
     const ids = Object.keys(segmentNames);
-    await writer.mkdir(`${dir}/segment_properties`);
-    await writer.put(`${dir}/segment_properties/info`, json({
+    await writer.mkdir(at("segment_properties"));
+    await writer.put(at("segment_properties/info"), json({
       "@type": "neuroglancer_segment_properties",
       inline: { ids, properties: [{ id: "label", type: "label", values: ids.map((i) => segmentNames[i]) }] },
     }));
   }
 
   // Register the new layer in its group.
+  if (standalone) return;
   const names = [...new Set([...(await listLayers(img, writer, group)), name])];
   if (v3) {
     const attributes = group === "labels" ? { ome: { version: img.omeVersion, labels: names } } : { [group]: names };

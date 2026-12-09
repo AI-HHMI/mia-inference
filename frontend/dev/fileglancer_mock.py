@@ -2,9 +2,10 @@
 
     python3 fileglancer_mock.py <OME-Zarr folder | https URL of one>
 
-Serves the image as the data link http://localhost:9000/files/KEY/<name>. Results are written like
-Fileglancer would: into <folder>/labels|predictions/, or into ./mia-dev-output/<dataset>/<name>/ for a URL or a
-folder you can't write to (served on top of the image). Listens on 127.0.0.1 only; no login.
+Serves the image as the data link http://localhost:9000/files/KEY/<name>, inside a single file share
+"local": the image's parent folder, or ./mia-dev-output/<dataset>/ for a URL or a folder you can't
+write to (the image is then served from there, with results on top). Saves can go anywhere in that
+share, like Fileglancer would. Listens on 127.0.0.1 only; no login.
 MOCK_LOG=1 logs every request.
 """
 import hashlib
@@ -34,7 +35,7 @@ LOG_ALL = os.environ.get("MOCK_LOG") == "1"  # log every request
 
 def share_path(rel):
     path = os.path.abspath(os.path.join(SHARE, rel))
-    if not path.startswith(os.path.join(SHARE, NAME)):
+    if path != SHARE and not path.startswith(SHARE + os.sep):
         raise PermissionError(rel)
     return path
 
@@ -102,7 +103,8 @@ class Handler(BaseHTTPRequestHandler):
     def read_path(self):
         """Path to read for ?subpath=: the written copy if any, else the original image file."""
         f = self.subpath()
-        if OVERLAY and not REMOTE and not os.path.exists(f):
+        image = os.path.join(SHARE, NAME)
+        if OVERLAY and not REMOTE and not os.path.exists(f) and (f == image or f.startswith(image + os.sep)):
             original = os.path.join(SOURCE, os.path.relpath(f, os.path.join(SHARE, NAME)))
             if os.path.exists(original):
                 return original
@@ -124,6 +126,8 @@ class Handler(BaseHTTPRequestHandler):
                     {{type: "fileglancer:connected", authenticated: true, username: "local"}}, {origin});
                   if (window.opener) window.close();
                 </script>""".encode(), "text/html")
+            if p == "/api/file-share-paths":
+                return self.reply(200, {"paths": [{"name": "local", "zone": "local", "mount_path": SHARE, "linux_path": SHARE}]})
             if p.startswith("/api/proxied-path/"):
                 return self.reply(200, {"fsp_name": "local", "path": NAME, "url_prefix": NAME, "sharing_key": "KEY"})
             if p.startswith("/api/files/"):
@@ -152,13 +156,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404)
             return self.reply(404, {"detail": "Not found"})
         except PermissionError:
-            return self.reply(403, {"detail": "Outside the served image"})
+            return self.reply(403, {"detail": "Outside the file share"})
 
     def do_POST(self):
         try:
             f = self.subpath()
         except PermissionError:
-            return self.reply(403, {"detail": "Outside the served image"})
+            return self.reply(403, {"detail": "Outside the file share"})
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if body.get("type") != "directory":
             return self.reply(400, {"detail": "Invalid file type"})
@@ -174,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             f = self.subpath()
         except PermissionError:
-            return self.reply(403, {"detail": "Outside the served image"})
+            return self.reply(403, {"detail": "Outside the file share"})
         if not os.path.isdir(os.path.dirname(f)):
             return self.reply(404, {"detail": "Parent directory does not exist"})
         data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -192,5 +196,5 @@ if __name__ == "__main__":
     if OVERLAY:
         os.makedirs(os.path.join(SHARE, NAME), exist_ok=True)
     print(f"mock fileglancer: serving {SOURCE} as http://localhost:{PORT}/files/KEY/{NAME}", flush=True)
-    print(f"mock fileglancer: results go to {os.path.join(SHARE, NAME)}/labels|predictions/", flush=True)
+    print(f"mock fileglancer: the image is at {os.path.join(SHARE, NAME)}; saves can go anywhere in {SHARE}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

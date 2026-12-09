@@ -3,6 +3,8 @@
 // the same-site session cookie, and this app's origin must be in Fileglancer's api_allowed_origins.
 
 export class Fileglancer {
+  #shares = null;
+
   constructor(baseUrl) {
     this.base = baseUrl.replace(/\/+$/, "");
     this.origin = new URL(this.base).origin;
@@ -47,16 +49,52 @@ export class Fileglancer {
     return { fsp: link.fsp_name, path: [link.path, sub].filter(Boolean).join("/") };
   }
 
-  /** Writer for paths relative to `folder` (from resolveDataLink). */
+  /** The absolute (Linux) path of a folder from resolveDataLink or locate. */
+  async pathOf({ fsp, path }) {
+    const share = (await this.#fileShares()).find((s) => s.name === fsp);
+    if (!share) throw new Error(`Unknown Fileglancer file share ${fsp}.`);
+    return [root(share.linux_path || share.mount_path), path].filter(Boolean).join("/");
+  }
+
+  /** The file share holding the absolute path `abs`, as { fsp, path } like resolveDataLink. */
+  async locate(abs) {
+    let best = null;
+    for (const share of await this.#fileShares()) {
+      for (const r of new Set([share.linux_path, share.mount_path].filter(Boolean).map(root))) {
+        if ((abs === r || abs.startsWith(`${r}/`)) && r.length > (best?.root.length ?? -1)) best = { root: r, fsp: share.name };
+      }
+    }
+    if (!best) throw new Error(`${abs} isn't on a file share Fileglancer knows.`);
+    return { fsp: best.fsp, path: abs.slice(best.root.length + 1) };
+  }
+
+  #fileShares() {
+    this.#shares ??= this.#fetch("/api/file-share-paths").then(async (res) => {
+      await check(res);
+      return (await res.json()).paths;
+    });
+    this.#shares.catch(() => { this.#shares = null; });
+    return this.#shares;
+  }
+
+  /** Writer for paths relative to `folder` (from resolveDataLink or locate). */
   writer({ fsp, path }) {
     const sub = (rel) => [path, rel].filter(Boolean).join("/");
     const url = (api, rel) => `/api/${api}/${encodeURIComponent(fsp)}?subpath=${encodeURIComponent(sub(rel))}`;
-    return {
+    const w = {
       exists: async (rel) => {
         const res = await this.#fetch(url("files", rel));
         if (res.status === 404) return false;
         await check(res);
         return true;
+      },
+      /** Create `rel` and any missing parent folders. */
+      mkdirs: async (rel) => {
+        const parts = rel.split("/").filter(Boolean);
+        for (let i = 1; i <= parts.length; i++) {
+          const dir = parts.slice(0, i).join("/");
+          if (!(await w.exists(dir))) await w.mkdir(dir);
+        }
       },
       mkdir: async (rel) => {
         const res = await this.#fetch(url("files", rel), {
@@ -72,6 +110,7 @@ export class Fileglancer {
         return res.json();
       },
     };
+    return w;
   }
 
   #fetch(path, init = {}) {
@@ -103,6 +142,8 @@ export class Fileglancer {
   }
 }
 
+const root = (path) => path.replace(/\/+$/, "");
+
 async function check(res) {
   if (res.ok) return;
   let detail = res.statusText;
@@ -111,8 +152,8 @@ async function check(res) {
   if (res.status === 403) {
     const denied = String(detail).match(/Permission denied: '([^']+)'/);
     if (denied) {
-      throw new Error(`You don't have write permission for ${denied[1]}. Ask the folder's owner to make it ` +
-        "group-writable, or open a copy of the image that lives in a folder you own.");
+      throw new Error(`You don't have write permission for ${denied[1]}. Pick a folder you own, or ask ` +
+        "the folder's owner to make it group-writable.");
     }
     throw new Error(`Fileglancer refused the request (${detail}). Is ${window.location.origin} ` +
       "in Fileglancer's api_allowed_origins?");

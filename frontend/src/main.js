@@ -1,10 +1,12 @@
-// MIA Model Hub: pick a model and a crop in Neuroglancer, run it on the Triton server, and save the
-// result as a new layer inside the opened OME-Zarr folder: labels/<name> for class labels,
-// predictions/<name> for multi-channel predictions such as affinities.
+// MIA Model Hub: pick a model and a crop in Neuroglancer and run it on the Triton server. The result
+// shows up as a layer right away, held in the browser (see preview.js); Save then writes it through
+// Fileglancer, by default into the opened OME-Zarr folder (labels/<name> for class labels,
+// predictions/<name> for multi-channel predictions such as affinities), or to any other folder.
 import { Fileglancer } from "./fileglancer.js";
 import { getModel, MODELS } from "./models.js";
 import { layerScale, listLayers, openImage, writeLayer } from "./omezarr.js";
 import { planPreprocessing } from "./preprocess.js";
+import { previewWriter, startPreviews } from "./preview.js";
 import { makeTiles, segment } from "./segment.js";
 import { affinityLayer, centeredBox, hasCrop, imageSource, labelLayer, levelCenter, loadNeuroglancer, readCrop } from "./viewer.js";
 
@@ -13,8 +15,10 @@ const SIZES = [128, 256, 384, 512];
 const GROUPS = ["labels", "predictions"];
 
 const dataUrl = new URLSearchParams(location.search).get("url")?.replace(/\/+$/, "");
-let img, ng, fg, folder, session = false, abort = null;
-const taken = new Set(); // layer names already in the dataset (labels/ and predictions/)
+let img, ng, fg, session = false, abort = null, previews = false;
+let imagePath;           // the image folder's path on disk, once known (see imageFolder)
+const taken = new Set(); // layer names in use: in the dataset (labels/ and predictions/) or unsaved
+const runs = [];         // results of this session, saved or not
 const plans = new Map();   // model id → preprocessing plan for this dataset (see preprocess.js)
 let estimate = 0;      // expected seconds for the current crop, shown before the first tile is done
 
@@ -52,9 +56,9 @@ async function main() {
   updateSizes();
   $("size").value = "256";
   $("name").value = nextName();
-  showDest();
   $("panel").hidden = false;
 
+  previews = await startPreviews(); // before Neuroglancer starts, so its requests go through it
   ng = await loadNeuroglancer($("ng"));
   ng.set({ layout: "4panel", layers: [{ type: "image", name: img.name, source: imageSource(img) }, ...layers] });
 
@@ -93,8 +97,7 @@ async function main() {
     setTimeout(update, 150);
   });
 
-  $("model").onchange = () => { updateSizes(); showModelInfo(); $("name").value = nextName(); showDest(); update(); };
-  $("name").oninput = showDest;
+  $("model").onchange = () => { updateSizes(); showModelInfo(); $("name").value = nextName(); update(); };
   $("info").onclick = () => toggleModelInfo();
   const recenter = () => moveCrop().catch((err) => status(`Couldn't move the crop: ${err.message}`, true));
   $("size").onchange = recenter;
@@ -102,9 +105,9 @@ async function main() {
   $("panel").onsubmit = (e) => {
     e.preventDefault();
     if (abort) return abort.abort();
-    // The login popup must open synchronously inside the click.
-    run(session ? Promise.resolve() : fg.login(), tritonUrl);
+    run(tritonUrl);
   };
+  addEventListener("beforeunload", (e) => { if (runs.some((r) => !r.saved)) e.preventDefault(); });
 
   fg.checkSession().then((ok) => { session = ok; });
   checkAllowed();
@@ -115,21 +118,13 @@ $("open").onsubmit = (e) => {
   location.search = `?url=${encodeURIComponent(new FormData(e.target).get("url"))}`;
 };
 
-async function run(loggedIn, tritonUrl) {
+async function run(tritonUrl) {
   const model = currentModel();
   const name = $("name").value.trim();
   abort = new AbortController();
   setRunning(true);
   try {
-    progress(0, "Connecting to Fileglancer…");
-    await loggedIn;
-    session = true;
-    folder ??= await fg.resolveDataLink(dataUrl);
-    const writer = fg.writer(folder);
-    for (const group of GROUPS) {
-      if (await writer.exists(`${group}/${name}`)) throw new Error(`A layer named “${name}” already exists. Pick another name.`);
-    }
-
+    if (taken.has(name)) throw new Error(`A layer named “${name}” already exists. Pick another name.`);
     const plan = await currentPlan();
     if (plan.error) throw new Error(plan.error);
     const grid = plan.grid;
@@ -140,33 +135,149 @@ async function run(loggedIn, tritonUrl) {
 
     const result = await segment({
       img, plan, model, crop, tritonUrl, signal: abort.signal,
-      onProgress: (f, msg) => progress(0.9 * f, msg),
+      onProgress: (f, msg) => progress(0.95 * f, msg),
     });
     abort.signal.throwIfAborted();
     const group = groupFor(model);
-    const mia = {
-      model: model.id, modelName: model.name, created: new Date().toISOString(),
-      level: grid.source.path, voxelNm: grid.nm, resampled: grid.resampled, crop,
+    const r = {
+      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, model, group, grid,
+      size: crop.stop.map((s, k) => s - crop.start[k]), saved: null,
+      layer: {
+        group, name, data: result.data, channels: result.channels, channelNames: model.channels,
+        cropStart: crop.start, cropShape: crop.stop.map((s, k) => s - crop.start[k]),
+        properties: result.properties, segmentNames: result.segmentNames,
+        info: {
+          model: model.id, modelName: model.name, created: new Date().toISOString(),
+          level: grid.source.path, voxelNm: grid.nm, resampled: grid.resampled, crop,
+        },
+      },
     };
-    await writeLayer(img, grid, writer, {
-      group, name, data: result.data, channels: result.channels, channelNames: model.channels,
-      cropStart: crop.start, cropShape: crop.stop.map((s, k) => s - crop.start[k]),
-      properties: result.properties, segmentNames: result.segmentNames, info: mia,
-      onProgress: (f) => progress(0.9 + 0.1 * f, "Saving to Fileglancer"),
-    });
-
-    const spatial = img.spatial.map((ax) => grid.scale[ax]);
-    ng.addLayer(group === "labels" ? labelLayer(img, name, { withNames: !!result.segmentNames }) : affinityLayer(img, name, spatial));
     taken.add(name);
-    status(`Saved as ${group}/${name} in ${clock(elapsed())}. ${result.summary}.`);
+    runs.push(r);
+    if (previews) {
+      const writer = await previewWriter(r.id);
+      await writeLayer(img, grid, writer, { ...r.layer, standalone: true, onProgress: (f) => progress(0.95 + 0.05 * f, "Preparing the layer") });
+      showLayer(r, writer.url);
+      status(`Done in ${clock(elapsed())}. ${result.summary}. Not saved yet: use Save under Results.`);
+    } else {
+      status(`Done in ${clock(elapsed())}. ${result.summary}. This browser can't show results before they're ` +
+        "saved (that needs HTTPS): use Save under Results.", true);
+    }
+    addRunItem(r);
     $("name").value = nextName();
-    showDest();
   } catch (err) {
     status(abort.signal.aborted ? "Cancelled." : err.message, !abort.signal.aborted);
   } finally {
     abort = null;
     setRunning(false);
   }
+}
+
+/** Add result `r` as a Neuroglancer layer, read from `url` (its OME-Zarr) or from the image folder. */
+function showLayer(r, url) {
+  const spatial = img.spatial.map((ax) => r.grid.scale[ax]);
+  ng.addLayer(r.group === "labels"
+    ? labelLayer(img, r.name, { url, withNames: !!r.layer.segmentNames })
+    : affinityLayer(img, r.name, spatial, { url }));
+}
+
+// --- results and saving ---------------------------------------------------------------------
+
+/** List entry for result `r`: name, what it is, whether it's saved, and a Save form. */
+function addRunItem(r) {
+  const same = r.size.every((s) => s === r.size[0]);
+  const state = el("p", { className: "small muted saved", textContent: "Not saved" });
+  const path = el("input", { className: "mono", required: true, spellcheck: false, ariaLabel: "Save to folder" });
+  const save = el("button", { className: "primary", textContent: "Save" });
+  const cancel = el("button", { type: "button", textContent: "Cancel" });
+  const note = el("p", { className: "small" });
+  const form = el("form", { className: "save", hidden: true }, path, el("div", { className: "row" }, save, cancel), note);
+  const open = el("button", { type: "button", className: "link", textContent: "Save…" });
+  const item = el("li", {},
+    el("div", { className: "run-head" }, el("span", { className: "mono", textContent: r.name }), open),
+    el("p", { className: "small muted", textContent: `${r.model.name} · ${same ? `${r.size[0]}³` : r.size.join(" × ")} voxels` }),
+    state, form);
+
+  const say = (msg, isError = false) => { note.textContent = msg; note.className = `small ${isError ? "error" : "muted"}`; };
+  open.onclick = async () => {
+    // The login popup must open synchronously inside the click.
+    const loggedIn = session ? Promise.resolve() : fg.login();
+    form.hidden = false;
+    open.hidden = true;
+    say("Connecting to Fileglancer…");
+    try {
+      await loggedIn;
+      session = true;
+      const folder = await imageFolder();
+      path.value ||= folder ? `${folder}/${r.group}/${r.name}` : "";
+      say(folder ? "Saves into the image by default; any folder you can write to works too."
+        : "This data link isn't yours, so the image's folder is unknown: enter a folder you can write to.");
+      path.focus();
+    } catch (err) {
+      say(err.message, true);
+    }
+  };
+  cancel.onclick = () => { form.hidden = true; open.hidden = false; say(""); };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    for (const x of [path, save, cancel]) x.disabled = true;
+    try {
+      const dest = await saveRun(r, path.value, (f) => say(`Saving… ${Math.round(100 * f)}%`));
+      r.saved = dest;
+      state.replaceChildren("Saved to ", el("span", { className: "mono", textContent: dest }));
+      form.hidden = true;
+      open.hidden = false;
+      say("");
+    } catch (err) {
+      say(err.message, true);
+    } finally {
+      for (const x of [path, save, cancel]) x.disabled = false;
+    }
+  };
+  $("runs").prepend(item);
+  $("results").hidden = false;
+}
+
+/** The image folder's path on disk, or null if the data link isn't the user's own. */
+async function imageFolder() {
+  if (imagePath === undefined) {
+    try {
+      imagePath = await fg.pathOf(await fg.resolveDataLink(dataUrl));
+    } catch (err) {
+      if (!/belongs to someone else/.test(err.message)) throw err;
+      imagePath = null;
+    }
+  }
+  return imagePath;
+}
+
+/**
+ * Write result `r` to the folder `target`. <image>/labels/<name> (or predictions/) adds it to the
+ * image like before; anywhere else it becomes an OME-Zarr of its own. Returns the path written.
+ */
+async function saveRun(r, target, onProgress) {
+  const dest = target.trim().replace(/\/+$/, "").replace(/\/{2,}/g, "/");
+  if (!dest.startsWith("/") || dest.split("/").some((p) => p === "." || p === "..")) {
+    throw new Error("Enter a full path, starting with / (without . or ..).");
+  }
+  const name = dest.split("/").pop();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) throw new Error("The last folder name may only use letters, digits, _ . -");
+  const folder = await imageFolder();
+  const inImage = folder && dest === `${folder}/${r.group}/${name}`;
+
+  const at = await fg.locate(dest);
+  const parent = at.path.split("/").slice(0, -1).join("/");
+  const fsRoot = fg.writer({ fsp: at.fsp, path: "" });
+  if (await fsRoot.exists(at.path)) throw new Error(`${dest} already exists. Pick another name or folder.`);
+  if (inImage) {
+    await writeLayer(img, r.grid, fg.writer(await fg.locate(folder)), { ...r.layer, name, onProgress });
+    taken.add(name);
+  } else {
+    await fsRoot.mkdirs(parent);
+    await writeLayer(img, r.grid, fg.writer(at), { ...r.layer, name, standalone: true, onProgress });
+  }
+  if (!previews && inImage && name === r.name) showLayer(r);
+  return dest;
 }
 
 /** The current model's preprocessing plan for this dataset, worked out once per model. */
@@ -244,17 +355,8 @@ function updateSizes() {
   $("size").value = String(Math.min(keep, max));
 }
 
-/** Where the result goes: labels/ for class labels, predictions/ for multi-channel output. */
+/** Where a result belongs in the image: labels/ for class labels, predictions/ for multi-channel output. */
 const groupFor = (model) => (model.kind === "affinities" ? "predictions" : "labels");
-
-/** "Saves to crop-001.zarr/labels/organelles_1", kept in step with the model and the name. */
-function showDest() {
-  const path = `${groupFor(currentModel())}/${$("name").value.trim() || "…"}`;
-  $("dest").replaceChildren("Saves to ", el("span", { className: "mono", textContent: `${folderName()}/${path}` }));
-  $("dest").title = `${dataUrl}/${path}`;
-}
-
-const folderName = () => decodeURIComponent(new URL(dataUrl).pathname.split("/").pop());
 
 function nextName() {
   const base = currentModel().layerPrefix;
