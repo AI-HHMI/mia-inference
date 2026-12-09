@@ -62,10 +62,14 @@ function handle(viewer, win) {
     setCrop(pointA, pointB) {
       const src = cropSource();
       if (!src) {
-        // No crop layer yet, or one that hasn't finished loading: (re)create it, never a second one.
+        // A crop layer that is still loading: wait for it (adding another would make a "crop1",
+        // and replacing it stops Neuroglancer from drawing it).
+        if (viewer.layerManager.getLayerByName(CROP_LAYER)) {
+          setTimeout(() => this.setCrop(pointA, pointB), 100);
+          return;
+        }
         const state = viewer.state.toJSON();
-        const others = (state.layers ?? []).filter((l) => l.name !== CROP_LAYER);
-        restore({ ...state, layers: [...others, cropLayer(state.dimensions, pointA, pointB)] });
+        restore({ ...state, layers: [...(state.layers ?? []), cropLayer(state.dimensions, pointA, pointB)] });
         return;
       }
       const box = { type: BOX, id: CROP_ID, pointA: Float32Array.from(pointA), pointB: Float32Array.from(pointB), description: "", relatedSegments: [], properties: [] };
