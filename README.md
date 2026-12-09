@@ -14,8 +14,7 @@ Serve the MIA AI@HHMI foundation models, and run them on your own data:
 | `cellmap_vitl` | [lmd-vitl-p8-cellmap-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-cellmap-lvd) | 2, 4 or 8 nm | 75 CellMap organelle classes |
 | `affinity_vitl` | [lmd-vitl-p8-affinity-lvd](https://huggingface.co/ai-hhmi/lmd-vitl-p8-affinity-lvd) | 8 nm | neuron affinities (6 channels) |
 
-Both take one fp32 channel in [0, 1], axes (x, y, z), sides a multiple of 8. Tensor details are in
-each model's `config.pbtxt`.
+Tensor details are in each model's `config.pbtxt`.
 
 ## Triton server
 
@@ -41,15 +40,13 @@ python examples/cellmap.py --url localhost:8000                    # random inpu
 
 Try it at https://mia-hub.int.janelia.org/. 
 
-**Try it locally** against a stand-in for Fileglancer. Open the link the script prints; on a remote
-machine, forward ports 8080 and 9000 first.
+**Try it locally** against a stand-in for Fileglancer.
 
 ```bash
 frontend/dev/run.sh /path/to/image.zarr [TRITON_URL]   # default: the shared server
 ```
 
 Results go into the folder, or into `./mia-dev-output/` for a read-only folder or a URL.
-```
 
 ## Adding a model
 
