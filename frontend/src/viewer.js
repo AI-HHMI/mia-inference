@@ -58,6 +58,22 @@ function handle(viewer, win) {
     /** Move the view to `point` (global coordinates) without touching anything else. */
     setPosition: (point) => viewer.state.restoreState({ position: point }),
 
+    /** Set the 2D panels' zoom (crossSectionScale). */
+    setZoom: (scale) => viewer.state.restoreState({ crossSectionScale: scale }),
+
+    /** Width and height in pixels of the smallest 2D panel. */
+    panelSize() {
+      const rects = [...win.document.querySelectorAll(".neuroglancer-rendered-data-panel")]
+        .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0);
+      if (!rects.length) return [win.innerWidth / 2, win.innerHeight / 2];
+      return [Math.min(...rects.map((r) => r.width)), Math.min(...rects.map((r) => r.height))];
+    },
+
+    /** Call `cb` on keydown inside Neuroglancer (not while typing in one of its text fields). */
+    onKey(cb) {
+      win.addEventListener("keydown", (e) => { if (!isTyping(e)) cb(e); }, true);
+    },
+
     /** Set the crop box (global coordinates); creates the crop layer the first time. */
     setCrop(pointA, pointB) {
       const src = cropSource();
@@ -204,11 +220,43 @@ export function centeredBox(state, img, level, size) {
   return [toGlobal(state, img, level, start), toGlobal(state, img, level, stop)];
 }
 
+/**
+ * Whether the crop box shows in any 2D panel of a `panelSize` [w, h] px view, and where to look
+ * otherwise: the box center and a zoom (crossSectionScale) that fits it, or null if it fits as is.
+ * Assumes Neuroglancer's usual axis-aligned panels, each slicing across one of the first three
+ * dimensions.
+ */
+export function cropView(state, panelSize) {
+  const box = cropAnnotations(state).at(-1);
+  if (!box || !state.dimensions || !state.position) return null;
+  const scales = Object.values(state.dimensions).slice(0, 3).map(([s]) => s);
+  const lo = [0, 1, 2].map((k) => Math.min(box.pointA[k], box.pointB[k]));
+  const hi = [0, 1, 2].map((k) => Math.max(box.pointA[k], box.pointB[k]));
+  const pos = state.position;
+  // Half the visible extent along each dimension, in its own units (the zoom is in units of the
+  // finest dimension per pixel).
+  const unit = Math.min(...scales);
+  const zoom = state.crossSectionScale ?? 1;
+  const half = scales.map((s) => (zoom * unit * Math.min(...panelSize)) / 2 / s);
+  const across = (k) => pos[k] >= lo[k] && pos[k] <= hi[k];
+  const overlaps = (k) => hi[k] >= pos[k] - half[k] && lo[k] <= pos[k] + half[k];
+  const visible = [0, 1, 2].some((n) => across(n) && [0, 1, 2].every((k) => k === n || overlaps(k)));
+  const extent = Math.max(...[0, 1, 2].map((k) => (hi[k] - lo[k]) * scales[k])) / unit;
+  const fit = extent * 1.1 / Math.min(...panelSize);
+  return {
+    visible,
+    center: pos.map((p, k) => (k < 3 ? (lo[k] + hi[k]) / 2 : p)),
+    zoom: fit > zoom ? fit : null,
+  };
+}
+
 export function hasCrop(state) {
   return cropAnnotations(state).length > 0;
 }
 
 // --- helpers ------------------------------------------------------------------------------
+
+const isTyping = (e) => e.target.closest?.("input, textarea, select, [contenteditable]");
 
 function cropAnnotations(state) {
   const layer = state.layers?.find((l) => l.name === CROP_LAYER);

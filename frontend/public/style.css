@@ -50,6 +50,8 @@ button.link:hover, button.link[aria-expanded="true"] { color: var(--fg); }
 .row { display: flex; gap: 6px; }
 .row select { flex: 0 0 76px; }
 .row button { flex: 1; }
+kbd { font: inherit; font-size: 11px; border: 1px solid var(--line-strong); border-radius: 2px; padding: 0 4px; color: var(--fg); }
+#cropview .link { color: var(--warn); }
 
 .muted { color: var(--muted); }
 .small { font-size: 12px; }

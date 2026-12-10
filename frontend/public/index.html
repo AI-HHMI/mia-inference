@@ -35,9 +35,12 @@
           <h2><span><span class="num">2</span>Region</span></h2>
           <div class="row">
             <select id="size" aria-label="Crop size"></select>
-            <button type="button" id="center">Move to view center</button>
+            <button type="button" id="center">Move box to crosshair</button>
           </div>
+          <p class="muted small">Or press <kbd>C</kbd> in the viewer.</p>
           <p id="cropinfo" class="muted small"></p>
+          <p id="cropview" class="warn small" hidden>The box is out of view.
+            <button type="button" id="gotobox" class="link">Go to box</button></p>
           <div id="plan" class="plan small" role="status" hidden></div>
         </section>
 

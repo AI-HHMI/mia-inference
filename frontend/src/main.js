@@ -8,7 +8,7 @@ import { layerScale, listLayers, openImage, writeLayer } from "./omezarr.js";
 import { planPreprocessing } from "./preprocess.js";
 import { previewWriter, startPreviews } from "./preview.js";
 import { makeTiles, segment } from "./segment.js";
-import { affinityLayer, centeredBox, hasCrop, imageSource, labelLayer, levelCenter, loadNeuroglancer, readCrop } from "./viewer.js";
+import { affinityLayer, centeredBox, cropView, hasCrop, imageSource, labelLayer, levelCenter, loadNeuroglancer, readCrop } from "./viewer.js";
 
 const $ = (id) => document.getElementById(id);
 const SIZES = [128, 256, 384, 512];
@@ -82,6 +82,7 @@ async function main() {
         return await moveCrop();
       }
       ng.pruneCrops();
+      showCropView();
       await showCrop();
     } catch (err) {
       $("cropinfo").textContent = `Couldn't read the image (${err.message}). Retrying…`;
@@ -101,6 +102,14 @@ async function main() {
   const recenter = () => moveCrop().catch((err) => status(`Couldn't move the crop: ${err.message}`, true));
   $("size").onchange = recenter;
   $("center").onclick = recenter;
+  $("gotobox").onclick = goToCrop;
+  // C moves the box to the crosshair, like the button. Neuroglancer gets the keys once it has been
+  // clicked, this page otherwise.
+  const onKey = (e) => {
+    if (e.code === "KeyC" && !e.ctrlKey && !e.metaKey && !e.altKey && !abort) recenter();
+  };
+  ng.onKey(onKey);
+  addEventListener("keydown", (e) => { if (!e.target.closest?.("input, select, textarea")) onKey(e); });
   $("panel").onsubmit = (e) => {
     e.preventDefault();
     if (abort) return abort.abort();
@@ -296,11 +305,26 @@ async function currentGrid() {
   return plan.grid ?? img.levels[0];
 }
 
+/** Put a box of the chosen size around the crosshair (the view center). */
 async function moveCrop() {
   const state = ng?.get();
   if (!state?.dimensions) return;
   const box = centeredBox(state, img, await currentGrid(), Number($("size").value));
   if (box) ng.setCrop(...box);
+}
+
+/** "The box is out of view", when no 2D panel shows any of it. */
+function showCropView() {
+  const view = cropView(ng.get(), ng.panelSize());
+  $("cropview").hidden = !view || view.visible;
+}
+
+/** Move the view to the box, zooming out if it doesn't fit. */
+function goToCrop() {
+  const view = cropView(ng.get(), ng.panelSize());
+  if (!view) return;
+  ng.setPosition(view.center);
+  if (view.zoom) ng.setZoom(view.zoom);
 }
 
 /** Crop size in voxels, resolution, tiles and the time estimate. */
