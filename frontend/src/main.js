@@ -14,7 +14,10 @@ const $ = (id) => document.getElementById(id);
 const SIZES = [128, 256, 384, 512];
 const GROUPS = ["labels", "predictions"];
 
-const dataUrl = new URLSearchParams(location.search).get("url")?.replace(/\/+$/, "");
+// Also accepts Neuroglancer source URLs, as Fileglancer copies them for Neuroglancer:
+// "…/raw/|zarr2:" or "zarr2://…".
+const dataUrl = new URLSearchParams(location.search).get("url")
+  ?.replace(/\|.*$/, "").replace(/^zarr[23]?:\/\//, "").replace(/\/+$/, "");
 let img, ng, fg, session = false, abort = null, previews = false;
 let imagePath;           // the image folder's path on disk, once known (see imageFolder)
 const taken = new Set(); // layer names in use: in the dataset (labels/ and predictions/) or unsaved
